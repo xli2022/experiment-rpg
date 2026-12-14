@@ -6,7 +6,6 @@ import { CITY_SCALE, ROAD_SHOULDER, runtimeRoadWidth } from './world-scale.js';
 // Generate the complete street graph in the original 11 km authoring frame.
 // master-plan.js transforms the completed graph into compact runtime units.
 // The planning image uses kilometres from its north-west corner; north is -Z.
-export const MASTER_WORLD_LIMIT = 5500;
 export const TERRAIN_GRID = 64;
 export const WATER_LEVEL = -1;
 export const fromMap = (x, z) => ({ x: (x - 5.5) * 1000, z: (z - 5.5) * 1000 });
@@ -33,7 +32,6 @@ export const MASTER_DISTRICTS = [
   id, name, ...fromReference(px, py), mapX: (px - 45) / 952 * 11, mapZ: (py - 135) / 980 * 11, radiusX, radiusZ, color,
   baseColor: color, ...DISTRICT_ARCHITECTURE[id], density, description,
 }));
-export const districts = MASTER_DISTRICTS;
 
 export function districtAt(x, z) {
   let best = MASTER_DISTRICTS[0], score = Infinity;
@@ -75,11 +73,10 @@ export const SHOWCASE = Object.freeze({
   name: 'Eastpoint', ...eastpoint,
   spawn: atEastpoint(2468, 657), car: { ...atEastpoint(2468, 653), yaw: Math.PI },
   meeting: { ...atEastpoint(2498, 680), elevation: 8 }, transit: atEastpoint(2490, 640),
-  cameraYaw: -2.3, cameraPitch: -.06,
+  cameraYaw: .81, cameraPitch: -.075,
 });
 
 const point = (x, z, elevation = 0) => ({ x, z, y: terrainHeight(x, z) + elevation + .07 });
-const mapPoint = ([x, z, elevation = 0]) => ({ ...fromMap(x, z), elevation });
 
 function catmull(a, b, c, d, t) {
   return .5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (-a + 3 * b - 3 * c + d) * t * t * t);
@@ -118,13 +115,6 @@ export function nearestOnSegment(x, z, a, b) {
   const t = l2 ? clamp(((x - a.x) * dx + (z - a.z) * dz) / l2, 0, 1) : 0;
   const px = mix(a.x, b.x, t), pz = mix(a.z, b.z, t);
   return { x: px, z: pz, y: mix(a.y, b.y, t), t, distance: Math.hypot(x - px, z - pz) };
-}
-
-function segmentRecord(a, b, width, data = {}) {
-  const pad = width / 2;
-  return { ...data, a, b, width, minX: Math.min(a.x, b.x) - pad, maxX: Math.max(a.x, b.x) + pad,
-    minZ: Math.min(a.z, b.z) - pad, maxZ: Math.max(a.z, b.z) + pad,
-    minY: Math.min(a.y, b.y) - .65, maxY: Math.max(a.y, b.y), slabThickness: .65, supportOnly: true };
 }
 
 function closestRoadPoint(x, z, roads, predicate = () => true) {
@@ -230,31 +220,16 @@ function levelCrossings(roads) {
   }
 }
 
-function jointOverlap(road, index) {
-  const last = road.points.length - 1;
-  if (index === last && road.closed) index = 0;
-  if (!road.closed && (index === 0 || index === last)) return .14;
-  const p = road.points[index], a = road.points[index === 0 ? last - 1 : index - 1], b = road.points[index + 1];
-  const ax = p.x - a.x, az = p.z - a.z, bx = b.x - p.x, bz = b.z - p.z;
-  const lengths = Math.hypot(ax, az) * Math.hypot(bx, bz);
-  const cosine = clamp((ax * bx + az * bz) / lengths, -.999999, 1);
-  // Miter the rectangular road slabs far enough to cover the outside corner.
-  // A fixed visual overlap leaves lane-sized holes on elevated curves.
-  return road.width / 2 * Math.sqrt((1 - cosine) / (1 + cosine)) + .14;
-}
-
 let cached;
 export function createMasterPlan() {
   if (cached) return cached;
-  const roads = [], roadIndex = new SpatialGrid([], 96), supports = [], supportIndex = new SpatialGrid([], 96);
+  const roads = [], supports = [];
   const addRoad = (id, name, controls, width, classification = 'local', options = {}) => {
     const road = { id, name, width, class: classification, kind: options.kind ?? 'road', level: options.level ?? 0,
       closed: !!options.closed, points: sampled(controls, { ...options, absoluteY: options.kind === 'ramp' || options.absoluteY }), district: options.district };
     roads.push(road);
     return road;
   };
-  const arterial = (id, name, controls, width, classification, options = {}) =>
-    addRoad(id, name, controls.map(mapPoint), width, classification, options);
   const referenceRoad = (id, name, controls, width, classification, options = {}) => {
     const road = addRoad(id, name, controls.map(([px, py, elevation = 0]) => ({ ...fromReference(px, py), elevation })), width, classification, options);
     road.reference = controls.map(([px, py]) => ({ px, py }));
@@ -364,18 +339,15 @@ export function createMasterPlan() {
     rampProfile(ramp, feeder, raised);
     interchanges.push({ id, name, number: interchanges.length + 1, x: upper.x, z: upper.z, y: upper.y, road: raised.id, ramp: ramp.id });
   }
-  // Connect the two elevated trunk routes with a genuine grade-changing slipway.
-  // Freightway and Meridian share the Harbor Crossing control point at +12 m.
 
   const addDeck = (id, name, x, z, width, depth, elevation) => {
     const y = terrainHeight(x, z) + elevation + .07;
     const deck = { id, name, kind: 'deck', x, z, y, width, depth, elevation, supportOnly: true,
       minX: x - width / 2, maxX: x + width / 2, minZ: z - depth / 2, maxZ: z + depth / 2, minY: y - .65, maxY: y, slabThickness: .65 };
-    supports.push(deck); supportIndex.add(deck); return deck;
+    supports.push(deck); return deck;
   };
   const addWalkRamp = (id, name, a, b, width = 5) => {
-    const ramp = segmentRecord(a, b, width, { id, name, kind: 'ramp', pedestrian: true });
-    supports.push(ramp); supportIndex.add(ramp); return ramp;
+    supports.push({ a, b, width, id, name, kind: 'ramp', pedestrian: true });
   };
   const showcaseDeck = (id, name, x, z, width, depth, elevation, absoluteY) => {
     const p = atEastpoint(x, z);
@@ -395,63 +367,7 @@ export function createMasterPlan() {
   for (const road of roads) if (road.kind === 'ramp') {
     for (const p of road.points) p.y = Math.max(p.y, terrainHeight(p.x, p.z) + .07);
   }
-  for (const road of roads) for (let i = 1; i < road.points.length; i++) {
-    const segment = segmentRecord(road.points[i - 1], road.points[i], road.width, { id: `${road.id}:${i}`, road, kind: road.kind });
-    const dx = segment.b.x - segment.a.x, dz = segment.b.z - segment.a.z, length = Math.hypot(dx, dz);
-    const mx = (segment.a.x + segment.b.x) / 2, mz = (segment.a.z + segment.b.z) / 2;
-    const half = road.width / 2, ground = terrainHeight(mx, mz), height = (segment.a.y + segment.b.y) / 2;
-    const bank = clamp(1 - (height - ground - .07) / 2, 0, 1);
-    segment.crossSlope = bank * (terrainHeight(mx - dz / length * half, mz + dx / length * half)
-      - terrainHeight(mx + dz / length * half, mz - dx / length * half)) / road.width;
-    segment.supportOverlap = Math.max(jointOverlap(road, i - 1), jointOverlap(road, i));
-    const extendX = Math.abs(dx) / length * segment.supportOverlap, extendZ = Math.abs(dz) / length * segment.supportOverlap;
-    const extendY = Math.abs(segment.b.y - segment.a.y) / length * segment.supportOverlap;
-    segment.minX -= extendX; segment.maxX += extendX;
-    segment.minZ -= extendZ; segment.maxZ += extendZ;
-    segment.minY -= Math.abs(segment.crossSlope) * half + extendY;
-    segment.maxY += Math.abs(segment.crossSlope) * half + extendY;
-    roadIndex.add(segment);
-  }
-
-  const onRoad = (x, z, radius = 0) => roadIndex.near(x, z, radius + 20).some(s => nearestOnSegment(x, z, s.a, s.b).distance < s.width / 2 + radius);
-  const reserveBox = (box, gap = 4) => {
-    const cx = (box.minX + box.maxX) / 2, cz = (box.minZ + box.maxZ) / 2;
-    const radius = Math.hypot(box.maxX - box.minX, box.maxZ - box.minZ) / 2 + gap;
-    if (onRoad(cx, cz, radius)) return true;
-    return supportIndex.query(box.minX - gap, box.minZ - gap, box.maxX + gap, box.maxZ + gap).length > 0;
-  };
-  const surfaceHeight = (x, z, ceiling = Infinity) => {
-    let y = terrainHeight(x, z);
-    for (const s of [...roadIndex.near(x, z, 1), ...supportIndex.near(x, z, 1)]) {
-      let sy;
-      if (s.a) {
-        const dx = s.b.x - s.a.x, dz = s.b.z - s.a.z, length = Math.hypot(dx, dz);
-        const along = ((x - s.a.x) * dx + (z - s.a.z) * dz) / length;
-        const across = (-(x - s.a.x) * dz + (z - s.a.z) * dx) / length, overlap = s.supportOverlap ?? .12;
-        if (along < -overlap || along > length + overlap || Math.abs(across) > s.width / 2) continue;
-        sy = s.a.y + (s.b.y - s.a.y) * along / length + (s.crossSlope ?? 0) * across;
-      }
-      else { if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue; sy = s.y; }
-      if (sy <= ceiling + .001 && sy > y) y = sy;
-    }
-    return y;
-  };
-  const nearestSurfacePoint = (x, z, maxDistance = Infinity) => {
-    let nearest = null;
-    const candidates = Number.isFinite(maxDistance) ? roadIndex.near(x, z, maxDistance) : roads.flatMap(road => road.points.slice(1).map((b, i) => ({ a: road.points[i], b, road })));
-    for (const segment of candidates) {
-      const hit = nearestOnSegment(x, z, segment.a, segment.b);
-      if (hit.distance > maxDistance || (nearest && hit.distance >= nearest.distance)) continue;
-      if (hit.y - terrainHeight(hit.x, hit.z) > .30) continue;
-      nearest = { ...hit, road: segment.road, a: segment.a, b: segment.b };
-    }
-    return nearest;
-  };
-  cached = { roads, roadIndex, supports, supportIndex, interchanges, districts: MASTER_DISTRICTS, districtAt,
-    terrainHeight, surfaceHeight, nearestSurfacePoint, onRoad, reserveBox, showcase: SHOWCASE, spawn: { ...SHOWCASE.spawn, y: terrainHeight(SHOWCASE.spawn.x, SHOWCASE.spawn.z) } };
+  // Only the scaled runtime plan needs spatial indices and surface queries.
+  cached = { roads, supports, interchanges };
   return cached;
 }
-
-export const surfaceHeight = (x, z, ceiling) => createMasterPlan().surfaceHeight(x, z, ceiling);
-export const onRoad = (x, z, radius) => createMasterPlan().onRoad(x, z, radius);
-export const nearestSurfacePoint = (x, z, maxDistance) => createMasterPlan().nearestSurfacePoint(x, z, maxDistance);

@@ -74,13 +74,13 @@ test('rotated stepped buildings have supported volumes and matching roof collisi
 test('facade atlas banks contain uniform dark/lit panes for per-window shader selection', () => {
   const material = createFacadeMaterial(), { map, emissiveMap } = material;
   try {
-    assert.equal(map.image.width * map.image.height, 1024 * 1024);
+    assert.equal(map.image.width * map.image.height, 2048 * 2048);
     assert.equal(map.generateMipmaps, true); assert.equal(map.anisotropy, 4);
     const signatures = new Set();
     for (let style = 0; style < FACADE_STYLES.length; style++) {
       const uv = facadeUV(style), pixels = [];
       const startX = Math.round(uv[0] * map.image.width), startY = Math.round(uv[1] * map.image.height);
-      for (let y = 0; y < 240; y += 3) for (let x = 0; x < 240; x += 3) {
+      for (let y = 0; y < 480; y += 6) for (let x = 0; x < 480; x += 6) {
         const at = ((startY + y) * map.image.width + startX + x) * 4;
         pixels.push(map.image.data[at], map.image.data[at + 1], map.image.data[at + 2]);
       }
@@ -89,22 +89,22 @@ test('facade atlas banks contain uniform dark/lit panes for per-window shader se
       for (const state of ['dark', 'lit']) {
         const rect = facadeUV(style, state), x = Math.round(rect[0] * map.image.width), y = Math.round(rect[1] * map.image.height);
         let litWindows = 0;
-        // Sample the interior of all sixteen panes, excluding their frames.
+        // Sample the interior of all sixteen panes at 120px/bay, excluding frames & center mullion.
         for (let floor = 0; floor < 4; floor++) for (let column = 0; column < 4; column++) {
-          const at = ((y + floor * 60 + 30) * map.image.width + x + column * 60 + 25) * 4;
+          const at = ((y + floor * 120 + 60) * map.image.width + x + column * 120 + 48) * 4;
           const emitting = emissiveMap.image.data[at] > 0;
           if (emitting) litWindows++;
           const brightness = map.image.data[at] + map.image.data[at + 1] + map.image.data[at + 2];
           assert.equal(brightness > 400, emitting, 'the visible pane color follows its lighting state, not just its glow');
         }
         assert.equal(litWindows, state === 'lit' ? 16 : 0, `${FACADE_STYLES[style]} has no baked repeating light pattern`);
-        const wall = ((y + 2) * map.image.width + x + 2) * 4;
+        const wall = ((y + 4) * map.image.width + x + 4) * 4;
         walls.push([...map.image.data.slice(wall, wall + 3)]);
         assert.deepEqual([...emissiveMap.image.data.slice(wall, wall + 3)], [0, 0, 0], 'walls never emit light');
       }
       assert.deepEqual(walls[0], walls[1], 'lighting does not alter the cladding');
     }
-    assert.equal(signatures.size, 6);
+    assert.equal(signatures.size, 8);
   } finally { map.dispose(); emissiveMap.dispose(); material.dispose(); }
 });
 

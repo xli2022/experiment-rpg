@@ -8,15 +8,15 @@ export const WAYFINDING_SIGNS = [
 ];
 
 // Keep the full, readable board near its authored location. Check both printed
-// faces and a safety gap against the actual bridge solids, including shoulders.
-// Sliding along the board, rather than lifting it, keeps it below stacked decks.
+// faces and enough headroom for pedestrians on elevated walkways underneath.
 export function placeWayfindingSign(sign, infrastructure) {
   const y = sign.y ?? terrainHeight(sign.x, sign.z) + 5.8;
   const offsets = [0];
   for (let offset = .5; offset <= 10; offset += .5) offsets.push(offset, -offset);
   for (const offset of offsets) {
     const candidate = { ...sign, x: sign.x + Math.cos(sign.yaw) * offset, z: sign.z - Math.sin(sign.yaw) * offset, y, d: .06 };
-    if (!infrastructureIntersections(candidate, infrastructure, .2).length) return candidate;
+    const clearance = { ...candidate, y: y - .9, h: sign.h + 1.8 };
+    if (!infrastructureIntersections(clearance, infrastructure, .2).length) return candidate;
   }
   return null;
 }

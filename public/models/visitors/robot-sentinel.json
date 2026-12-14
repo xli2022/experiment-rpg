@@ -35,7 +35,7 @@
   },
   "headingAdjustment": 3.141592653589793,
   "forward": "+Z",
-  "triangles": 12210,
+  "triangles": 12178,
   "primitives": 9,
   "bones": 47,
   "animations": {
@@ -53,6 +53,6 @@
   "maxBakedPoseBoundsError": 1.19e-06,
   "recommendedHeight": 2.02,
   "estimatedWalkSpeed": 2.8338,
-  "bytes": 1834212,
+  "bytes": 2045032,
   "maxExportedPoseBoundsError": 4.53e-06
 }

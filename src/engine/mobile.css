@@ -16,13 +16,8 @@ body.touch .top-actions .icon-button,body.touch .modal-layer .icon-button{width:
 body.touch .top-actions .icon-button{background:#0b1828c9;border-radius:8px}
 body.touch .top-actions .icon-button svg{width:19px;height:19px}
 body.touch button{-webkit-tap-highlight-color:transparent}
-body.touch .brand{top:calc(env(safe-area-inset-top, 0px) + 20px);left:var(--touch-left);gap:6px}
-body.touch .brand h1{font-size:20px;letter-spacing:1.8px}
-body.touch .brand h1 span{display:none}
-body.touch .brand-mark{width:20px;height:28px;transform:skew(-24deg) scale(.7);transform-origin:left center;margin-right:-4px}
-body.touch .brand-sub{font-size:6px;letter-spacing:1.1px;margin-top:4px}
 body.touch .world-status{display:none}
-body.touch .mission-panel,body.touch .roam-panel{top:calc(env(safe-area-inset-top, 0px) + 86px);left:var(--touch-left);width:176px;padding-left:10px}
+body.touch .mission-panel,body.touch .roam-panel{top:calc(env(safe-area-inset-top, 0px) + 16px);left:var(--touch-left);width:176px;padding-left:10px}
 body.touch .roam-panel{font-size:9px}
 body.touch .roam-panel b{font-size:13px}
 body.touch .mission-panel .eyebrow{font-size:7px;letter-spacing:1px}
@@ -33,7 +28,6 @@ body.touch .mission-meta{font-size:7px;margin-top:7px;padding-left:19px}
 body.touch .map-panel{top:calc(env(safe-area-inset-top, 0px) + 76px);right:var(--touch-right);width:116px}
 body.touch .minimap-button{height:98px}
 body.touch .map-caption{font-size:8px;margin-top:5px;letter-spacing:0}
-body.touch .weather{display:none}
 
 body.touch #look-zone{left:40%;top:18%;z-index:0}
 body.touch #joystick{
@@ -107,24 +101,18 @@ body.touch.armed .climb-panel.near-wall{bottom:calc(var(--status-bottom) + 74px)
 body.touch .climb-panel>div:first-child{flex-direction:column;align-items:flex-end;gap:2px;font-size:8px;letter-spacing:.6px}
 body.touch .climb-panel p{font-size:9px;text-align:right}
 body.touch .climb-panel.gliding p{display:none}
-body.touch .build-label{display:none}
-body.touch .notification{top:calc(env(safe-area-inset-top, 0px) + 66px);font-size:11px;max-width:calc(100% - 32px)}
-body.touch.menu-open .notification{top:auto;bottom:calc(env(safe-area-inset-bottom, 0px) + 18px)}
+body.touch .notification{top:calc(env(safe-area-inset-top, 0px) + 14px);font-size:11px;padding:8px 12px;width:max-content;max-width:min(440px,calc(100% - var(--touch-left) - var(--touch-right) - 404px))}
+body.touch.menu-open .notification{top:auto;bottom:calc(env(safe-area-inset-bottom, 0px) + 18px);max-width:calc(100% - 32px)}
 body.touch .modal-layer{padding:calc(env(safe-area-inset-top, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 12px) calc(env(safe-area-inset-bottom, 0px) + 12px) calc(env(safe-area-inset-left, 0px) + 12px)}
 body.touch .modal-layer>section{max-height:100%;overscroll-behavior:contain}
 body.touch .modal-layer .rpg-button,body.touch .map-location,body.touch .text-button{min-height:44px}
 body.touch .map-navigation{gap:6px}
 body.touch .map-navigation .rpg-button{min-width:44px;padding:9px 12px}
 body.touch .map-navigation span{flex-basis:100%;margin-left:0}
-body.touch .start-hint .touch-only{display:block;font-size:9px;letter-spacing:.3px;margin-top:0;color:#aec6c8}
+body.touch .start-hint .touch-only{display:block}
 
-@media(max-width:420px){
-  body.touch .brand-mark{display:none}
-}
 @media(max-width:380px){
   body.touch{--touch-left:calc(env(safe-area-inset-left, 0px) + 12px);--touch-right:calc(env(safe-area-inset-right, 0px) + 12px);--move-size:112px}
-  body.touch .brand-mark,body.touch .brand-sub{display:none}
-  body.touch .brand h1{font-size:clamp(14px,calc(5vw - 2px),17px);letter-spacing:.6px}
   body.touch .top-actions{gap:3px}
   body.touch .mission-panel,body.touch .roam-panel{width:156px}
   body.touch .map-panel{width:100px}
@@ -132,15 +120,19 @@ body.touch .start-hint .touch-only{display:block;font-size:9px;letter-spacing:.3
   body.touch .player-panel{width:108px}
   body.touch .touch-actions{column-gap:8px}
 }
+@media(orientation:portrait){
+  /* Keep the objective and minimap side by side below the action buttons. */
+  body.touch.playing :is(.mission-panel,.roam-panel){top:calc(env(safe-area-inset-top, 0px) + 70px);width:min(220px,calc(100vw - 160px))}
+  body.touch .notification{top:calc(env(safe-area-inset-top, 0px) + 206px);max-width:calc(100% - 32px)}
+  body.touch .interaction{top:max(calc(env(safe-area-inset-top, 0px) + 258px),42%);bottom:auto;left:50%;transform:translateX(-50%)}
+}
 @media(max-height:700px) and (orientation:portrait){
   body.touch{--status-bottom:calc(var(--actions-bottom) + 115px)}
-  body.touch .interaction{top:calc(env(safe-area-inset-top, 0px) + 196px);bottom:auto;left:50%;transform:translateX(-50%);max-width:calc(100% - 24px)}
   body.touch .climb-panel p{display:none}
 }
 @media(max-height:560px) and (orientation:landscape){
   body.touch{--move-size:112px;--touch-bottom:calc(env(safe-area-inset-bottom, 0px) + 16px)}
-  body.touch .brand{top:calc(env(safe-area-inset-top, 0px) + 19px)}
-  body.touch .mission-panel,body.touch .roam-panel{top:calc(env(safe-area-inset-top, 0px) + 71px);width:190px}
+  body.touch .mission-panel,body.touch .roam-panel{width:190px}
   body.touch .mission-panel h2{font-size:19px;margin:5px 0}
   body.touch .mission-objective{font-size:9px}
   body.touch .map-panel{top:calc(env(safe-area-inset-top, 0px) + 67px);width:94px}
@@ -149,7 +141,7 @@ body.touch .start-hint .touch-only{display:block;font-size:9px;letter-spacing:.3
   body.touch .player-panel{left:calc(var(--touch-left) + var(--move-size) + 18px);bottom:var(--touch-bottom);width:136px}
   body.touch .weapon-panel,body.touch .driving-panel{right:var(--touch-right);bottom:var(--status-bottom);width:112px}
   body.touch .medkit-hud{margin-top:6px}
-  body.touch .interaction{top:auto;left:50%;bottom:calc(var(--touch-bottom) + 130px);transform:translateX(-50%);max-width:240px}
+  body.touch .interaction{top:44%;left:50%;bottom:auto;transform:translate(-50%,-50%);max-width:min(240px,38vw)}
   /* The minimap leaves no room above the weapon: stand beside it instead. */
   body.touch.armed .climb-panel.near-wall{bottom:var(--status-bottom);right:calc(var(--touch-right) + 124px)}
   body.touch .climb-panel p{display:none}
@@ -172,6 +164,12 @@ body.touch .start-hint .touch-only{display:block;font-size:9px;letter-spacing:.3
   body.touch .map-selection{flex:none}
   body.touch .map-legend{grid-column:1/-1;margin-top:0;gap:8px;font-size:6px}
 }
+@media(min-height:380px) and (max-height:560px) and (orientation:landscape){
+  body.touch .player-panel{left:var(--touch-left);bottom:calc(var(--touch-bottom) + var(--move-size) + 16px);width:112px}
+}
+@media(max-width:680px) and (orientation:landscape), (max-height:359px) and (orientation:landscape){
+  body.touch:not(.menu-open) .notification{top:calc(env(safe-area-inset-top, 0px) + 64px);left:calc(50% + 48px);max-width:calc(100vw - 348px);font-size:10px}
+}
 @media(max-height:359px) and (orientation:landscape){
   body.touch .map-panel{top:calc(env(safe-area-inset-top, 0px) + 12px);left:50%;right:auto;width:72px;transform:translateX(-50%)}
   body.touch .minimap-button{height:44px}
@@ -189,61 +187,47 @@ body.touch:not(.playing) #journal-button{display:none}
   body:not(.playing) .weapon-panel{display:none}
   body:not(.playing) #journal-button{display:none}
   .welcome{
-    inset:calc(env(safe-area-inset-top, 0px) + 100px) calc(env(safe-area-inset-right, 0px) + 24px) calc(env(safe-area-inset-bottom, 0px) + 24px) calc(env(safe-area-inset-left, 0px) + 24px);
-    max-width:none;transform:none;display:flex;flex-direction:column;
-    align-items:flex-start;justify-content:safe center;overflow:auto;
-    overscroll-behavior:contain;scrollbar-width:thin;
+    top:calc(env(safe-area-inset-top, 0px) + 78px);left:calc(env(safe-area-inset-left, 0px) + 20px);
+    width:min(412px,calc(100% - 40px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height:calc(100dvh - 96px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
+    transform:none;
   }
-  .welcome>*{flex-shrink:0;max-width:100%}
-  .welcome-tag{margin:0 0 20px}
-  .welcome-kicker{margin:0 0 12px}
-  .welcome h2{font-size:clamp(32px,10vw,56px);line-height:1.04}
-  .welcome-copy{margin:16px 0 22px}
-  .welcome .primary-button{min-height:48px;max-width:100%;gap:24px}
-  .start-hint{margin:12px 0 0}
-  .start-hint>span:last-child{margin-top:0;letter-spacing:.3px}
+  .welcome h2{margin-bottom:20px}
+  .mode-card{padding:14px;gap:5px 10px}
+  .mode-card h3{font-size:27px}
+  .mode-card p{font-size:13px}
+  .mode-kicker{font-size:9px;letter-spacing:1px}
+  .mode-card .primary-button{gap:10px;padding:10px 12px}
+  .start-hint{font-size:11px}
+
 }
 
 /* Narrow windows need the same header separation even with a mouse attached. */
 @media(max-width:900px){
-  body:not(.touch) .brand{left:16px;top:20px;gap:6px}
-  body:not(.touch) .brand h1{font-size:20px;letter-spacing:1.5px}
-  body:not(.touch) .brand h1 span{display:none}
-  body:not(.touch) .brand-mark{width:20px;height:28px;transform:skew(-24deg) scale(.7);transform-origin:left center;margin-right:-4px}
   body:not(.touch) .top-actions{right:16px;top:16px;gap:5px}
   body:not(.touch) .world-status{left:16px;right:auto;top:64px;width:max-content;max-width:calc(100% - 32px);transform:none;white-space:normal;flex-wrap:wrap;font-size:7px;letter-spacing:.5px;gap:6px}
-  body:not(.touch) .world-status #district,body:not(.touch) .world-status .divider{display:inline}
 }
 @media(max-width:700px){
   body:not(.touch) .mission-panel,body:not(.touch) .roam-panel{left:16px;top:104px;width:calc(100% - 148px)}
   body:not(.touch) .mission-panel p{display:none}
   body:not(.touch) .map-panel{right:16px;top:104px;width:100px}
   body:not(.touch) .minimap-button{height:85px}
-  body:not(.touch) .weather{display:none}
-}
-@media(max-width:380px){
-  body:not(.touch) .brand-mark{display:none}
-  body:not(.touch) .brand h1{font-size:18px;letter-spacing:1px}
 }
 
-/* Short landscape screens use two content columns, keeping both instructions
-   and the start button visible without shrinking touch targets. */
-@media(max-height:560px) and (orientation:landscape){
-  .welcome{
-    top:calc(env(safe-area-inset-top, 0px) + 80px);
-    bottom:calc(env(safe-area-inset-bottom, 0px) + 16px);
-    display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);
-    grid-template-rows:auto auto auto;column-gap:24px;row-gap:12px;
-    align-content:safe center;align-items:start;justify-content:normal;
-  }
-  .welcome-tag{display:none}
-  .welcome-kicker{grid-column:1;grid-row:1;margin:0}
-  .welcome h2{grid-column:1;grid-row:2;font-size:clamp(30px,5.5vw,48px)}
-  .welcome-copy{grid-column:2;grid-row:1 / span 2;align-self:center;margin:0;font-size:11px;line-height:1.65}
-  .welcome .primary-button{grid-column:1;grid-row:3;padding:12px 16px}
-  .start-hint{grid-column:2;grid-row:3;align-self:center;margin:0;line-height:1.7}
+@media(max-height:640px),(max-width:380px){
+  .mode-card p{display:none}
+  .mode-card{padding:12px}
 }
-@media(max-width:600px){.mode-cards{grid-template-columns:1fr;width:100%;margin:18px 0 12px;gap:9px}.mode-card{padding:13px}.mode-card h3{font-size:23px}.mode-card p{font-size:10px}}
-/* Short portrait phones: compact cards, with the start and new-game actions on one row. */
-@media(max-width:600px) and (max-height:780px){.mode-cards{margin:12px 0 10px;gap:8px}.mode-card{padding:10px 12px;gap:5px}.mode-card p{display:none}.mode-card h3{font-size:21px}.mode-actions{flex-direction:row;align-items:center;gap:14px}.mode-card .text-button{margin:0}}
-@media(max-height:560px) and (orientation:landscape){.mode-cards{grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0 8px;max-height:58vh;overflow:auto}.mode-card p{display:none}.mode-card h3{font-size:21px}}
+@media(max-height:560px) and (orientation:landscape){
+  .welcome{top:calc(env(safe-area-inset-top, 0px) + 20px);max-height:calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));width:min(405px,63vw)}
+  .welcome h2{width:76%;margin-bottom:14px}
+  .mode-card h3{font-size:23px}
+  .mode-card{padding:8px 12px}
+  .start-hint{margin-top:10px}
+}
+@media(max-width:700px){
+  body:not(.touch).playing :is(.mission-panel,.roam-panel){top:18px}
+  .roam-panel p{font-size:10px}
+}
+@media(max-width:700px){#weather-status{font-size:7px;letter-spacing:0}}
+body.touch #weather-status{display:none}

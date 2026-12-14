@@ -43,7 +43,7 @@ function touching(car, p, margin = .1) {
 test('five minutes of city traffic: no collisions, no red lights, smooth speeds and real turns', () => {
   const traffic = createTraffic({ scene: new THREE.Scene(), world: { masterPlan: plan, spatial: null }, assets: { citizen: crowdAsset() } });
   const turns = { left: 0, right: 0, straight: 0 }, dt = 1 / 30;
-  let frames = 0, braking = 0, lit = 0, held = 0;
+  let braking = 0, lit = 0, held = 0;
   for (const id of ['core', 'east-reach']) {
     const district = plan.districts.find(d => d.id === id);
     const junction = traffic.network.nodes.filter(n => n.signalized).sort((a, b) => Math.hypot(a.x - district.x, a.z - district.z) - Math.hypot(b.x - district.x, b.z - district.z))[0];
@@ -52,7 +52,6 @@ test('five minutes of city traffic: no collisions, no red lights, smooth speeds 
     const last = new Map();
     for (let frame = 0; frame < 150 * 30; frame++) {
       traffic.update(dt, { player, range: 65 });
-      frames++;
       const cars = traffic.cars;
       assert.equal(cars.length, traffic.snapshot().target, 'the district budget is filled');
       for (const car of cars) {
@@ -103,7 +102,7 @@ test('five minutes of city traffic: no collisions, no red lights, smooth speeds 
 
 // A single car aimed at a chosen turn on a test grid, with the light green.
 function turning(turn, { crossings = new Set(), grid = gridPlan() } = {}) {
-  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), network, plan: grid, random: seededRandom(3) });
+  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), random: seededRandom(3) });
   const node = network.nodes.find(n => n.kind === 'junction'), connector = network.connectorsAt(node).find(c => c.turn === turn);
   const car = vehicles.spawn(connector.from, Math.max(0, connector.from.path.length - 45), 6);
   car.route = [connector, connector.to];
@@ -144,7 +143,7 @@ test('a give-way junction clears simultaneous arrivals without deadlock or conta
     { id: 'main', width: 10, points: [{ x: -200, z: 0 }, { x: 200, z: 0 }] },
     { id: 'side', width: 10, points: [{ x: 0, z: 0 }, { x: 0, z: 200 }] },
   ]);
-  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), network, plan: grid, random: seededRandom(5) });
+  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), random: seededRandom(5) });
   const node = network.nodes.find(n => n.kind === 'junction');
   assert.equal(node.signalized, false);
   const cars = node.approaches.map(a => {
@@ -176,7 +175,7 @@ test('junctions too close to wait between are crossed as one: no car is caught o
   const sideIn = second.approaches.find(a => a.edge.road.id === 'east').arriving[0];
   const right = network.connectorsAt(second).find(c => c.from === sideIn && c.to.edge === link);
   for (const mainOut of [20, 32, 44, 56]) for (const sideOut of [8, 16, 24, 32]) for (const speed of [5, 8]) {
-    const vehicles = createVehicles({ scene: new THREE.Scene(), network, plan: grid, random: seededRandom(11) });
+    const vehicles = createVehicles({ scene: new THREE.Scene(), random: seededRandom(11) });
     const a = vehicles.spawn(mainIn, mainIn.path.length - mainOut, speed), b = vehicles.spawn(sideIn, sideIn.path.length - sideOut, speed);
     a.route = [through, through.to, left, left.to]; b.route = [right, right.to];
     const reached = new Set();
@@ -203,7 +202,7 @@ test('signalized junctions too close to wait between go on the first light, even
   });
   assert.ok(never.length > 0);
   for (const lane of never) for (const first of network.connectorsAt(lane.start).filter(c => c.to === lane)) for (const second of network.connectorsAt(lane.end).filter(c => c.from === lane)) {
-    const vehicles = createVehicles({ scene: new THREE.Scene(), network, plan, random: seededRandom(3) });
+    const vehicles = createVehicles({ scene: new THREE.Scene(), random: seededRandom(3) });
     const car = vehicles.spawn(first.from, Math.max(0, first.from.path.length - 40), 6);
     car.route = [first, lane, second, second.to];
     let time = 7;
@@ -218,7 +217,7 @@ test('signalized junctions too close to wait between go on the first light, even
 
 test('a car on a bridge ignores people on the street below but stops for one in its lane', () => {
   const grid = streetPlan([{ id: 'bridge', width: 10, class: 'expressway', points: [{ x: 0, y: 18, z: -300 }, { x: 0, y: 18, z: 300 }] }]);
-  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), network, plan: grid, random: seededRandom(9) });
+  const network = buildNetwork(grid), vehicles = createVehicles({ scene: new THREE.Scene(), random: seededRandom(9) });
   const lane = network.lanes[0], car = vehicles.spawn(lane, 40, 12);
   const ahead = samplePath(lane.path, 75), below = { x: ahead.x, y: 0, z: ahead.z, r: .35 };
   for (let i = 0; i < 30; i++) vehicles.update(1 / 30, { time: 0, bodies: [], walkers: [below], crossings: new Set() });

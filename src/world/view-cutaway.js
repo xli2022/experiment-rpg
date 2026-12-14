@@ -163,17 +163,20 @@ export function cutawayOpacity(point, view) {
 
 const number = value => value.toFixed(3);
 /** Add the fade to a material's shaders, after any patch it already has. */
-export function patchViewCutaway(material, uniforms) {
+export function patchViewCutaway(material, uniforms, { wallTrim = false } = {}) {
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   const { slots, ghost, floor } = CUTAWAY;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = `varying vec3 vCutaway;\n${shader.vertexShader}`.replace('#include <project_vertex>', `#include <project_vertex>
+    // Attached trim tests against its supporting wall. Extending the fade
+    // volume itself could also erase a neighbouring wall or a stair divider.
+    shader.vertexShader = `${wallTrim ? 'attribute vec2 trimOffset;' : ''}varying vec3 vCutaway;\n${shader.vertexShader}`.replace('#include <project_vertex>', `#include <project_vertex>
       vec4 cutawayWorld = vec4(transformed, 1.0);
       #ifdef USE_INSTANCING
         cutawayWorld = instanceMatrix * cutawayWorld;
       #endif
+      ${wallTrim ? 'cutawayWorld.xz += trimOffset;' : ''}
       vCutaway = (modelMatrix * cutawayWorld).xyz;`);
     shader.fragmentShader = `varying vec3 vCutaway;
       uniform vec4 cutawayState;
@@ -202,6 +205,6 @@ export function patchViewCutaway(material, uniforms) {
         if (1.0 - cutawayFade * ${number(1 - ghost)} < cutawayThreshold(gl_FragCoord.xy)) discard;
       }`);
   };
-  material.customProgramCacheKey = () => `${key}|view-cutaway-v5`;
+  material.customProgramCacheKey = () => `${key}|view-cutaway-v5${wallTrim ? "-trim" : ""}`;
   return material;
 }

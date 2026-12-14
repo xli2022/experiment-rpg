@@ -215,7 +215,7 @@ test('sloped road meshes follow their support height and stay batched by materia
   const x = (a.x + b.x) / 2, z = (a.z + b.z) / 2, y = (a.y + b.y) / 2;
   const cell = stream.cell(Math.floor(x / 96), Math.floor(z / 96)); stream.build(cell, 0); stream.build(cell, 1);
   const meshes = cell.groups.flatMap(group => group.children), matrix = new THREE.Matrix4(), point = new THREE.Vector3();
-  assert.ok(meshes.length <= 25, 'a district-boundary chunk batches buildings and roads, with bounded grass and evergreen/tuft batches');
+  assert.ok(meshes.length <= 80, 'a district-boundary chunk batches buildings and roads, with bounded tree species and modular architecture batches');
   let found = false;
   for (const mesh of meshes) {
     assert.ok(mesh.instanceMatrix.array.every(Number.isFinite));
@@ -282,7 +282,7 @@ test('curved ramp joints extend visible asphalt and physical support by the same
   assert.ok(found); stream.dispose();
 });
 
-test('pedestrian slabs share matte paving without stacking an extra floor', () => {
+test('pedestrian slabs share the paving texture and weather without stacking an extra floor', () => {
   const scene = new THREE.Scene(), stream = new WorldStream(scene), city = createVerticalCity(scene, stream);
   const deck = city.masterPlan.supports.find(s => s.id === 'eastpoint-concourse');
   const cell = stream.cell(Math.floor(deck.x / 96), Math.floor(deck.z / 96)); stream.build(cell, 0);
@@ -292,7 +292,8 @@ test('pedestrian slabs share matte paving without stacking an extra floor', () =
   assert.equal(material.map, city.ground.material.map, 'the existing texture is reused');
   assert.equal(material.vertexColors, false); assert.equal(city.ground.material.vertexColors, true);
   assert.equal(material.roughness, 1); assert.equal(material.metalness, 0);
-  assert.equal(material.color.getHex(), 0x64787b);
+  assert.equal(material.color.getHex(), 0xae9580);
+  assert.equal(material.userData.wetnessUniform, city.ground.material.userData.wetnessUniform);
   const matrix = new THREE.Matrix4(), center = new THREE.Vector3(); let matchingSlabs = 0;
   for (const mesh of cell.groups[0].children) for (let i = 0; i < mesh.count; i++) {
     mesh.getMatrixAt(i, matrix); center.set(0, 0, 0).applyMatrix4(matrix);

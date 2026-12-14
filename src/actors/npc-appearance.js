@@ -72,7 +72,21 @@ function shapedGeometry(source, profile, materialName) {
     if (materialName === 'Jacket' && profile.coatDrop) point.y -= profile.coatDrop * (1 - smooth(y, 1.03, 1.23)) * (1 - smooth(Math.abs(x), .18, .3));
     positions.setXYZ(i, point.x, point.y, point.z);
   }
-  geometry.computeVertexNormals(); geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+  geometry.computeVertexNormals();
+  // Fitting changes the garment surface. Rotate each baked tangent with its
+  // normal so the weave stays aligned, preserving mirrored UV handedness.
+  const { normal, tangent } = geometry.attributes;
+  if (tangent) {
+    const before = new THREE.Vector3(), after = new THREE.Vector3(), rotation = new THREE.Quaternion();
+    for (let i = 0; i < positions.count; i++) {
+      before.fromBufferAttribute(source.attributes.normal, i);
+      after.fromBufferAttribute(normal, i);
+      rotation.setFromUnitVectors(before, after);
+      point.fromBufferAttribute(tangent, i).applyQuaternion(rotation);
+      tangent.setXYZ(i, point.x, point.y, point.z);
+    }
+  }
+  geometry.computeBoundingBox(); geometry.computeBoundingSphere();
   profiles.set(profile.id, geometry); return geometry;
 }
 

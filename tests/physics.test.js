@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { circleHitsBox, moveWithCollisions, orientedBox, carCollider, findExitPosition, stepVehicle, rayBoxDistance, rayObstructionDistance, angleDelta } from '../src/core/physics.js';
+import { circleHitsBox, moveWithCollisions, moveCarWithCollisions, orientedBox, orientedPrism, carCollider, findExitPosition, stepVehicle, rayBoxDistance, rayObstructionDistance, angleDelta } from '../src/core/physics.js';
 import { WORLD_LIMIT } from '../src/world/world-config.js';
 
 const wall = { minX: 2, maxX: 6, minZ: -10, maxZ: 10, maxY: 12 };
@@ -15,6 +15,15 @@ test('diagonal movement slides along walls instead of sticking', () => {
   const p = { x: 1.4, z: 0 };
   moveWithCollisions(p, 1.5, 3, .5, [wall]);
   assert.ok(p.x <= 1.5); assert.ok(Math.abs(p.z - 3) < 1e-7);
+});
+
+test('grazing an edge on descent releases the player on the original side', () => {
+  const rail = orientedBox(0, 0, .08, 3, 0, 2, 1);
+  const player = { x: -.11, y: 1.4, z: 0 };
+  moveWithCollisions(player, .2, .05, .43, [rail]);
+  assert.ok(player.x <= -.47 && !circleHitsBox(player.x, player.z, .43, rail));
+  moveWithCollisions(player, -.05, 0, .43, [rail]);
+  assert.ok(player.x < -.5);
 });
 
 test('the body slides along a wall at any angle instead of sticking where neither axis is free', () => {
@@ -52,6 +61,31 @@ test('movement respects the city boundary', () => {
   const p = { x: WORLD_LIMIT - 1, z: 0 };
   moveWithCollisions(p, 20, -20, 1, [], WORLD_LIMIT);
   assert.equal(p.x, WORLD_LIMIT - 1); assert.ok(Math.abs(p.z + 20) < 1e-7);
+});
+
+test('driving stops the actual bumper at thin posts, with clearance for the doors', () => {
+  for (const body of ['compact', 'sedan', 'van']) for (const yaw of [0, .68, Math.PI / 2]) {
+    const car = { x: 0, y: 0, z: 0, yaw, body };
+    const { w, d } = carCollider(car), x = -Math.sin(yaw), z = -Math.cos(yaw);
+    const post = orientedBox(7 * x, 7 * z, .17, .17, yaw, .88);
+    assert.equal(moveCarWithCollisions(car, x * 10, z * 10, [post]), true);
+    assert.ok(Math.abs(Math.hypot(car.x, car.z) - (7 - d / 2 - .085)) < .001);
+    assert.equal(moveCarWithCollisions(car, -x, -z, [post]), false, 'can reverse away');
+    const gap = w / 2 + .12;
+    const beside = orientedBox(car.x + x - z * gap, car.z + z + x * gap, .17, .17, yaw, .88);
+    assert.equal(moveCarWithCollisions(car, x * 4, z * 4, [beside]), false, 'passes beside the post');
+  }
+});
+
+test('a glancing impact slides alongside the kerb and a round planter stops a car under a bridge', () => {
+  const car = { x: 0, y: 0, z: 0, yaw: 0 };
+  const kerb = orientedBox(2, 0, .2, 20, 0, .75);
+  assert.equal(moveCarWithCollisions(car, 2, -4, [kerb]), true);
+  assert.ok(Math.abs(car.x - .73) < .001 && Math.abs(car.z + 4) < .001);
+  const bed = orientedPrism(car.x, -10, 1.12, 1.12, 0, .455, -.08, 'circle');
+  const bridge = orientedBox(0, -7, 20, 20, 0, 6, 5);
+  assert.equal(moveCarWithCollisions(car, 0, -9, [bridge, bed]), true);
+  assert.ok(car.z > -7.1 && car.z < -7.05);
 });
 
 test('vehicle exit tries the other door when one side is obstructed', () => {

@@ -4,7 +4,6 @@ import { CITY_SCALE, authoredToWorld, runtimeRoadWidth } from './world-scale.js'
 
 export { nearestOnSegment } from './authored-plan.js';
 const { nearestOnSegment } = authored;
-export const MASTER_WORLD_LIMIT = authored.MASTER_WORLD_LIMIT * CITY_SCALE;
 export const TERRAIN_GRID = authored.TERRAIN_GRID * CITY_SCALE;
 export const WATER_LEVEL = authored.WATER_LEVEL * CITY_SCALE;
 export const fromMap = (x, z) => scalePosition(authored.fromMap(x, z));
@@ -19,7 +18,6 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const MASTER_DISTRICTS = authored.MASTER_DISTRICTS.map(d => ({
   ...scalePosition(d), radiusX: d.radiusX * CITY_SCALE, radiusZ: d.radiusZ * CITY_SCALE,
 }));
-export const districts = MASTER_DISTRICTS;
 export function districtAt(x, z) {
   return MASTER_DISTRICTS.find(d => d.id === authored.districtAt(x / CITY_SCALE, z / CITY_SCALE).id);
 }
@@ -49,6 +47,7 @@ function jointOverlap(road, index) {
   const p = road.points[index], a = road.points[index === 0 ? last - 1 : index - 1], b = road.points[index + 1];
   const ax = p.x - a.x, az = p.z - a.z, bx = b.x - p.x, bz = b.z - p.z;
   const cosine = clamp((ax * bx + az * bz) / (Math.hypot(ax, az) * Math.hypot(bx, bz)), -.999999, 1);
+  // Cover the outside corner of curved elevated roads with a mitered joint.
   return road.width / 2 * Math.sqrt((1 - cosine) / (1 + cosine)) + .14;
 }
 
@@ -130,7 +129,3 @@ export function createMasterPlan() {
     terrainHeight, surfaceHeight, nearestSurfacePoint, onRoad, reserveBox, showcase: SHOWCASE, spawn: { ...SHOWCASE.spawn, y: terrainHeight(SHOWCASE.spawn.x, SHOWCASE.spawn.z) } };
   return cached;
 }
-
-export const surfaceHeight = (x, z, ceiling) => createMasterPlan().surfaceHeight(x, z, ceiling);
-export const onRoad = (x, z, radius) => createMasterPlan().onRoad(x, z, radius);
-export const nearestSurfacePoint = (x, z, maxDistance) => createMasterPlan().nearestSurfacePoint(x, z, maxDistance);

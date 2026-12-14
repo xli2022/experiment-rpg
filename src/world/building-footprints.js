@@ -1,6 +1,5 @@
 import { footprintVertices, polygonFaces } from '../core/geometry.js';
-export { FOOTPRINT_VERTICES, footprintVertices, polygonFaces, polygonArea, polygonCentroid, clipConvex, insetConvex, pointInConvex } from '../core/geometry.js';
-export const footprintShape = footprint => footprint === 'circle' || footprint === 'hexagon' ? footprint : 'box';
+export { FOOTPRINT_VERTICES, footprintShape, footprintVertices, polygonFaces, polygonArea, polygonCentroid, clipConvex, insetConvex, pointInConvex } from '../core/geometry.js';
 
 // The front wall/entrance is centered toward local +Z. Signs on landmarks can
 // also select another face, pointing at their nearest street.

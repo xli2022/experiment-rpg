@@ -10,7 +10,6 @@ are baked into Idle and Walk clips. Runtime controls height and heading.
 import json
 import math
 import statistics
-import struct
 import sys
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from mathutils import Matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from skinned_glb import finish_skin
 from visitor_surfaces import equipment, surfaces, polish_geometry, DETAILS
 SOURCE = ROOT / "assets" / "characters" / "quaternius"
 OUTPUT = ROOT / "public" / "models" / "visitors"
@@ -93,10 +93,7 @@ def consolidate(rig, meshes):
     return [mesh]
 
 
-def inspect_glb(path):
-    data = path.read_bytes()
-    json_length = struct.unpack_from("<I", data, 12)[0]
-    doc = json.loads(data[20:20 + json_length])
+def inspect_glb(doc):
     assert {clip["name"] for clip in doc.get("animations", [])} == {"Idle", "Walk"}
     assert all("uri" not in buffer for buffer in doc.get("buffers", []))
     assert all("uri" not in image for image in doc.get("images", []))
@@ -108,7 +105,6 @@ def inspect_glb(path):
     for mesh in doc["meshes"]:
         for primitive in mesh["primitives"]:
             assert "TEXCOORD_0" in primitive["attributes"]
-    return doc
 
 
 def build(spec):
@@ -212,7 +208,8 @@ def build(spec):
         export_frame_range=False, export_skins=True, export_def_bones=False,
         export_optimize_animation_size=True,
     )
-    doc = inspect_glb(destination)
+    doc, triangles = finish_skin(destination)
+    inspect_glb(doc)
     metadata = {
         "source": source_name,
         "license": "CC0-1.0",
@@ -227,7 +224,7 @@ def build(spec):
         },
         "headingAdjustment": math.pi,
         "forward": "+Z",
-        "triangles": sum(len(p.vertices) - 2 for mesh in meshes for p in mesh.data.polygons),
+        "triangles": triangles,
         "primitives": sum(len(mesh["primitives"]) for mesh in doc["meshes"]),
         "bones": len(rig.data.bones),
         "animations": {action.name: round((action.frame_range[1] - action.frame_range[0]) / fps, 6) for action in baked},
@@ -247,9 +244,11 @@ def build(spec):
     imported_rig = next(obj for obj in bpy.context.scene.objects if obj.type == "ARMATURE")
     for track in list(imported_rig.animation_data.nla_tracks):
         imported_rig.animation_data.nla_tracks.remove(track)
-    # The Blender importer creates an unparented Icosphere as a bone display
-    # widget; it is not part of the GLB's rendered character.
-    imported_meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH" and obj.parent]
+    # Identify the skinned mesh by its rig, independent of parenting. Bones
+    # can have their own display widgets, which must stay out of the bounds.
+    imported_meshes = [obj for obj in bpy.context.scene.objects
+                       if obj.type == "MESH" and obj.find_armature() == imported_rig]
+    assert imported_meshes
     export_error = 0
     for name, samples in expected.items():
         for frame, source_bounds in samples.items():

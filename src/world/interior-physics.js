@@ -1,6 +1,6 @@
 import { orientedBox, boxCoordinates } from '../core/physics.js';
 import { polygonFaces, pointInConvex } from './building-footprints.js';
-import { INTERIOR, levelY, levelAt, floorOccupants } from './interior-plan.js';
+import { INTERIOR, levelY, levelAt, floorOccupants, monitorMount } from './interior-plan.js';
 
 // Interior collision lives only in an "interior context": while the player is
 // inside (or within reach of) a building, its solid shell collider is swapped
@@ -128,9 +128,28 @@ export function floorColliders(plan, level) {
     if (level === 0) boxes.push(localBox(plan, lane(s.down), s.near - .05, width, .1, 0, y, y + INTERIOR.door.height, extra('closet')));
   }
   for (const f of template.furniture) {
-    // The camera's fade sees the whole piece; collisions only its body.
-    const drawn = f.item === 'counter' ? INTERIOR.cupboard.y + INTERIOR.cupboard.h / 2 : f.h;
-    boxes.push(localBox(plan, f.x, f.z, f.w, f.d, f.yaw, y, y + f.h, { id: `${tag}:${f.id}`, interior: plan.id, climbable: false, furniture: f.item, viewMaxY: y + Math.max(f.h, drawn) }));
+    const drawn = ({ reception: 1.62, display: 1.08, sink: 1.1 })[f.item] ?? f.h;
+    const id = `${tag}:${f.id}`, c = Math.cos(f.yaw), s = Math.sin(f.yaw);
+    const extra = (furniture, suffix) => ({ id: suffix ? id + ':' + suffix : id, interior: plan.id, climbable: false, furniture });
+    const piece = (name, x, z, w, d, bottom, top) => boxes.push(localBox(plan,
+      f.x + c * x + s * z, f.z + c * z - s * x, w, d, f.yaw, y + bottom, y + top, extra(name, name)));
+    const seat = f.item === 'sofa' ? .45 : f.h;
+    boxes.push(localBox(plan, f.x, f.z, f.w, f.d, f.yaw, y, y + seat, { ...extra(f.item), viewMaxY: y + drawn }));
+    if (f.item === 'counter' && template.zones.find(z => z.id === f.zone)?.kind !== 'shop') {
+      const upper = INTERIOR.cupboard;
+      piece('cupboard', 0, (upper.d - f.d) / 2, f.w, upper.d, upper.y - upper.h / 2, upper.y + upper.h / 2);
+    } else if (['desk', 'reception', 'counter'].includes(f.item)) {
+      const mount = monitorMount(f);
+      piece('monitor', mount.x, mount.z, .61, .05, f.h, f.h + .455);
+      if (f.item === 'desk') piece('divider', 0, .021 - f.d / 2, f.w - .09, .038, f.h, f.h + .293);
+    } else if (f.item === 'bed') {
+      piece('headboard', 0, .07 - f.d / 2, f.w, .14, f.h, 1);
+    } else if (f.item === 'toilet') {
+      piece('cistern', 0, .089 - f.d / 2, f.w - .03, .178, f.h, .773);
+    } else if (f.item === 'sofa') {
+      piece('backrest', 0, .114 - f.d / 2, f.w - .36, .224, seat, .861);
+      for (const side of [-1, 1]) piece('arm' + side, side * (f.w / 2 - .105), 0, .21, f.d, seat, .68);
+    }
   }
   // A chair at each desk someone works at on this level.
   const { chair } = INTERIOR;
@@ -152,10 +171,13 @@ export function entranceSteps(p, entrances, terrainHeight) {
     };
     // The landing reaches through the hull's door gap to meet the floor slab.
     // Pieces overlap slightly so no hairline seam drops the player to the street.
-    piece(-INTERIOR.hull - .02, 1.22, floor, 0);
-    const outer = at(1.2), rise = floor - terrainHeight(outer.x, outer.z);
+    // Reach the landing before a walking body's leading edge contacts the
+    // 0.85 m foundation apron, even on the downhill side of a building.
+    const landing = 1.4;
+    piece(-INTERIOR.hull - .02, landing + .02, floor, 0);
+    const outer = at(landing), rise = floor - terrainHeight(outer.x, outer.z);
     const count = rise > .3 ? Math.ceil(rise / .25) - 1 : 0;
-    for (let k = 1; k <= count; k++) piece(1.2 + (k - 1) * .35 - .02, 1.2 + k * .35, floor - k * rise / (count + 1), k);
+    for (let k = 1; k <= count; k++) piece(landing + (k - 1) * .35 - .02, landing + k * .35, floor - k * rise / (count + 1), k);
   }
   return steps;
 }

@@ -1,24 +1,30 @@
 import * as THREE from 'three';
 import { signTexture } from './sign-texture.js';
 import { createTerrainMaterials } from './terrain-materials.js';
+import { createRoadMaterial, createRoadPaintMaterial, createConcreteMaterial, createMetalMaterial, createGlassMaterial, createFoliageMaterial, createBarkMaterial, createWaterMaterial, createLampPoolMaterial } from './surface-materials.js';
 import { buildingSign, createBuildingSignMaterial } from './building-signs.js';
+import { streetMaterials, dressFrontage, festoon } from './street-fronts.js';
+import { streetLighting } from './street-lighting.js';
 import { createInfrastructureIndex, geometryVolume, infrastructureIntersections, roadSlabDepth, roadSolidRecipes, supportSolidRecipe } from './infrastructure-clearance.js';
 import { buildingDesign, buildingVolumes, buildingVolumeColliders, buildingDetails, buildingEntrances } from './building-design.js';
+import { architecturalColliders } from './architecture-collision.js';
 import { cachedInteriorPlan } from './interior-plan.js';
 import { entranceSteps, interiorContext, interiorSpatial } from './interior-physics.js';
 import { createFacadeMaterial, facadeUV, interiorClipUniforms, patchInteriorClip } from './building-materials.js';
+import { createWindowOpenings } from './window-openings.js';
 import { createWindowBreakage } from './broken-windows.js';
 import { viewCutawayUniforms, patchViewCutaway } from './view-cutaway.js';
 import { DISTRICT_ARCHITECTURE, sampleArchitecture, buildingUseAtHeight } from './district-architecture.js';
 import { footprintShape } from './building-footprints.js';
 import { segmentHitsBox } from '../core/geometry.js';
-import { seededRandom, orientedBox, boxCoordinates } from '../core/physics.js';
+import { seededRandom, orientedBox, orientedPrism, boxCoordinates } from '../core/physics.js';
 import { SpatialGrid } from '../core/spatial-grid.js';
+import { networkFor, blocksFootway } from './street-network.js';
 import { CHUNK_SIZE, WORLD_LIMIT } from './world-config.js';
 import { createMasterPlan, districtAt, terrainHeight, TERRAIN_GRID, WATER_LEVEL, isWater, SHOWCASE } from './master-plan.js';
 import { BUILDING_SCALE, CITY_SCALE, ROAD_SHOULDER, atEastpoint } from './world-scale.js';
 import { wayfindingSigns } from './wayfinding.js';
-import { pocketVegetation, treeParts, shrubParts, treeCollider, yardPlanting } from './vegetation.js';
+import { pocketVegetation, treeParts, shrubParts, treeColliders, yardPlanting } from './vegetation.js';
 
 const BLOCK_SIZE = 192, CACHE_LIMIT = 160;
 const center = segment => ({ x: (segment.a.x + segment.b.x) / 2, y: (segment.a.y + segment.b.y) / 2, z: (segment.a.z + segment.b.z) / 2 });
@@ -32,20 +38,22 @@ const LOT_GAP = [4, 8];
 const between = (random, a, b) => a + random() * (b - a);
 const colors = { concrete: 0x657780, dark: 0x263745, rail: 0x77939c, cyan: 0x74d8d5, amber: 0xe4b276, pink: 0xcd8fb1 };
 
-function districtStyle(district) {
-  const id = district.id.toLowerCase();
-  if (id.includes('citadel')) return { types: ['office', 'office', 'civic'], tint: 0x7e9fab, accent: colors.cyan, density: .93 };
-  if (id.includes('core')) return { types: ['office', 'apartment', 'market'], tint: 0x9099ab, accent: colors.pink, density: .92 };
-  if (id.includes('stack')) return { types: ['apartment', 'apartment', 'market'], tint: 0x80a69b, accent: 0x9bdec6, density: .95 };
-  if (id.includes('ember')) return { types: ['terrace', 'apartment', 'civic'], tint: 0xba9383, accent: colors.amber, density: .85 };
-  if (id.includes('shadow')) return { types: ['market', 'apartment', 'terrace'], tint: 0x93869e, accent: 0xcf95df, density: .96 };
-  if (id.includes('cut')) return { types: ['market', 'terrace', 'warehouse'], tint: 0xa78c7c, accent: 0xe49c75, density: .88 };
-  if (id.includes('port') || id.includes('delta')) return { types: ['warehouse', 'warehouse', 'factory'], tint: 0x7f969f, accent: 0xe4b475, density: .58, freight: true };
-  if (id.includes('foundry') || id.includes('ridge')) return { types: ['factory', 'warehouse', 'apartment'], tint: 0x8a9492, accent: 0xd4a17c, density: .75, freight: true };
-  if (id.includes('east')) return { types: ['apartment', 'office', 'market'], tint: 0x8ca5a6, accent: colors.cyan, density: .91 };
-  if (id.includes('south')) return { types: ['apartment', 'terrace', 'civic'], tint: 0xa5ad91, accent: 0xcecc90, density: .8 };
-  return { types: ['terrace', 'apartment', 'market'], tint: 0x989fb1, accent: colors.pink, density: .86 };
-}
+const port = { types: ['warehouse', 'warehouse', 'factory'], tint: 0x7f969f, accent: 0xe4b475, density: .58, freight: true };
+const industrial = { types: ['factory', 'warehouse', 'apartment'], tint: 0x8a9492, accent: 0xd4a17c, density: .75, freight: true };
+const districtStyles = {
+  citadel: { types: ['office', 'office', 'civic'], tint: 0x7e9fab, accent: colors.cyan, density: .93 },
+  core: { types: ['office', 'apartment', 'market'], tint: 0x9099ab, accent: colors.pink, density: .92 },
+  stacks: { types: ['apartment', 'apartment', 'market'], tint: 0x80a69b, accent: 0x9bdec6, density: .95 },
+  'ember-heights': { types: ['terrace', 'apartment', 'civic'], tint: 0xba9383, accent: colors.amber, density: .85 },
+  shadowmarket: { types: ['market', 'apartment', 'terrace'], tint: 0x93869e, accent: 0xcf95df, density: .96 },
+  cut: { types: ['market', 'terrace', 'warehouse'], tint: 0xa78c7c, accent: 0xe49c75, density: .88 },
+  'void-port': port, 'silver-delta': port,
+  foundry: industrial, 'north-ridge': industrial,
+  'east-reach': { types: ['apartment', 'office', 'market'], tint: 0x8ca5a6, accent: colors.cyan, density: .91 },
+  southward: { types: ['apartment', 'terrace', 'civic'], tint: 0xa5ad91, accent: 0xcecc90, density: .8 },
+  'west-end': { types: ['terrace', 'apartment', 'market'], tint: 0x989fb1, accent: colors.pink, density: .86 },
+};
+const districtStyle = district => districtStyles[district.id];
 
 function roadFrame(segment) {
   const dx = segment.b.x - segment.a.x, dz = segment.b.z - segment.a.z, dy = segment.b.y - segment.a.y;
@@ -108,10 +116,6 @@ function showcaseBuildings(plan, reserved) {
     const grades = groundTop({ x, z, w, d });
     return [{ id, x, z, y: grades.max + .12, ground: grades.min, w, d, h, footprint, yaw: 0, type, district: district.id, variation: .2 + (i % 4) * .2, tint: i % 2 ? 0x93a6a8 : 0x7f9ca9, accent: i % 2 ? colors.amber : colors.cyan, anchor: true }];
   });
-}
-
-function buildingBoxes(p) {
-  return buildingVolumeColliders(p);
 }
 
 function elevated(segment) {
@@ -240,7 +244,7 @@ function supportFeatures(support, plan, reserved) {
   if (support.width > 30 && support.depth > 25) for (const side of [-1, 1]) {
     const x = support.x + side * support.width * .3, z = support.z - support.depth * .2;
     if (reserved.some(p => Math.hypot(p.x - x, p.z - z) < 5)) continue;
-    result.push({ kind: 'planter', ...orientedBox(x, z, 3.4, 7, 0, support.y + .7, support.y, { walkable: false }), y: support.y + .35 });
+    result.push({ kind: 'planter', ...orientedBox(x, z, 3.4, 7, 0, support.y + .7, support.y), y: support.y + .35 });
   }
   return result;
 }
@@ -251,7 +255,7 @@ function streetLife(plan, reserved) {
     const { x, z } = atEastpoint(authoredX, authoredZ);
     const floor = terrainHeight(x, z), w = kind === 'kiosk' ? 4 : 3.4, d = kind === 'kiosk' ? 9 : 7, h = kind === 'kiosk' ? 3.2 : .7;
     if (plan.onRoad(x, z, Math.hypot(w, d) / 2 + 1) || reserved.some(p => Math.abs(p.y - floor) < 4 && Math.hypot(p.x - x, p.z - z) < 9)) continue;
-    result.push({ kind, ...orientedBox(x, z, w, d, 0, floor + h, floor, { walkable: false }), y: floor + h / 2, floor });
+    result.push({ kind, ...orientedBox(x, z, w, d, 0, floor + h, floor, { walkable: kind === 'planter' }), y: floor + h / 2, floor });
   }
   return result;
 }
@@ -266,6 +270,22 @@ function streetlightFits(p, infrastructure) {
   return parts.every(part => infrastructureIntersections(part, infrastructure, .02).length === 0);
 }
 
+// Narrow just the projecting plinth beside tight footways. Keep the building
+// footprint and the doorway in place, and use the same base in both passes.
+function foundation(p, walk) {
+  const edges = walk.edgesNear(p.x, p.z, Math.hypot(p.w, p.d) / 2 + 2);
+  let apron = .85;
+  const bounds = { minX: -p.w / 2, maxX: p.w / 2, minZ: -p.d / 2, maxZ: p.d / 2 };
+  for (const { path } of edges) for (let i = 1; i < path.points.length; i++) {
+    const a = path.points[i - 1], b = path.points[i];
+    if (Math.min(a.y, b.y) > p.y + .09 || Math.max(a.y, b.y) + 1.8 < p.ground - .09) continue;
+    const start = boxCoordinates(a.x, a.z, p), end = boxCoordinates(b.x, b.z, p);
+    while (apron > 0 && segmentHitsBox(start, end, bounds, apron + .45)) apron = Math.max(0, apron - .15);
+  }
+  return orientedPrism(p.x, p.z, p.w + 2 * apron, p.d + 2 * apron, p.yaw, p.y + .09, p.ground - .09,
+    p.footprint, { id: `foundation:${p.id}`, kind: 'foundation' });
+}
+
 /** Deterministic nearby blueprints; rendering and collision share these parts. */
 export class VerticalMetropolis {
   constructor(plan = createMasterPlan(), reserved = []) {
@@ -274,6 +294,7 @@ export class VerticalMetropolis {
     this.supportParts = plan.supports.flatMap(s => supportFeatures(s, plan, reserved)).concat(streetLife(plan, reserved));
     const segments = new Set([...plan.roadIndex.cells.values()].flat());
     this.infrastructureIndex = createInfrastructureIndex(plan, this.supportParts.concat([...segments].flatMap(segment => segmentFeatures(segment, plan))));
+    this.labels = wayfindingSigns(this.infrastructureIndex);
     this.anchors = showcaseBuildings(plan, reserved);
     this.frontages = new Map();
     for (const road of plan.roads) {
@@ -335,11 +356,11 @@ export class VerticalMetropolis {
         const { a, b, length, ...street } = this.pointAlong(road, span.from + span.w / 2);
         if (length < .01) continue;
         if (Math.abs(street.y - terrainHeight(street.x, street.z)) > 1.1) continue;
-        const style = districtStyle(districtAt(street.x, street.z)), variation = random();
+        const frontage = districtAt(street.x, street.z), style = districtStyle(frontage), variation = random();
         if (variation > style.density) continue;
         const useChoice = random(), w = span.w;
         let d = range(style.freight ? 31 : 24, style.freight ? 44 : 39) * BUILDING_SCALE;
-        const streetArchitecture = sampleArchitecture(districtAt(street.x, street.z).id, seededRandom(hash(`${id}:architecture`)));
+        const streetArchitecture = sampleArchitecture(frontage.id, seededRandom(hash(`${id}:architecture`)));
         // Reserve enough depth for the full frontage diameter. Inscribing a
         // circle in the old shallow rectangle needlessly widens rooftop gaps.
         if (streetArchitecture.footprint !== 'rectangle') d = Math.max(d, w);
@@ -350,7 +371,7 @@ export class VerticalMetropolis {
         // Resolve architecture at the actual lot center, including lots across
         // a district boundary from their street and authored landmark towers.
         const district = districtAt(x, z), buildingStyle = districtStyle(district);
-        const architecture = sampleArchitecture(district.id, seededRandom(hash(`${id}:architecture`)));
+        const architecture = district === frontage ? streetArchitecture : sampleArchitecture(district.id, seededRandom(hash(`${id}:architecture`)));
         const type = buildingUseAtHeight(buildingStyle.types[Math.floor(useChoice * buildingStyle.types.length)], architecture.h);
         const p = { id, x, z, w, d, ...architecture, yaw, type, district: district.id, variation, tint: buildingStyle.tint, accent: buildingStyle.accent,
           street: { ...street, roadId: road.id, width: road.width }, setback, priority: hash(`${id}:priority`) };
@@ -380,11 +401,28 @@ export class VerticalMetropolis {
     if (this.blocks.has(key)) { const block = this.blocks.get(key); this.blocks.delete(key); this.blocks.set(key, block); return block; }
     const buildings = [], trees = [], shrubs = [], props = [], features = [], colliders = [], infrastructure = [];
     const minX = bx * BLOCK_SIZE, minZ = bz * BLOCK_SIZE, maxX = minX + BLOCK_SIZE, maxZ = minZ + BLOCK_SIZE;
-    for (const p of this.anchors) {
-      if (!inBounds(p, bx * BLOCK_SIZE, bz * BLOCK_SIZE, (bx + 1) * BLOCK_SIZE, (bz + 1) * BLOCK_SIZE)) continue;
-      const physical = buildingBoxes(p); p.box = physical[0]; p.sign = buildingSign(p, this.plan); buildings.push(p); colliders.push(...physical);
-      p.steps = entranceSteps(p, buildingEntrances(p), terrainHeight); colliders.push(...p.steps);
+    for (const sign of this.labels) if (inBounds(sign, minX, minZ, maxX, maxZ)) {
+      colliders.push(orientedBox(sign.x, sign.z, sign.w, sign.d, sign.yaw, sign.y + sign.h / 2, sign.y - sign.h / 2,
+        { id: `wayfinding:${sign.id}`, kind: 'wayfinding' }));
     }
+    const registerBuilding = p => {
+      const design = buildingDesign(p), volumes = buildingVolumes(p, design), physical = buildingVolumeColliders(p, volumes);
+      p.box = physical[0];
+      p.foundation = foundation(p, networkFor(this.plan).walk);
+      p.sign = buildingSign(p, this.plan);
+      p.steps = entranceSteps(p, buildingEntrances(p, design), terrainHeight);
+      buildings.push(p);
+      const details = buildingDetails(p, design, volumes);
+      colliders.push(...physical, p.foundation, ...p.steps, ...architecturalColliders(p, details));
+      let n = 0;
+      const solid = (kind, x, y, z, w, h, d, yaw) => colliders.push(orientedBox(x, z, w, d, yaw,
+        y + h / 2, y - h / 2, { id: `front:${p.id}:${n++}`, kind }));
+      const sign = p.sign;
+      solid('tenant-sign', sign.x - Math.sin(sign.yaw) * .13, sign.y, sign.z - Math.cos(sign.yaw) * .13,
+        sign.w + .24, sign.h + .2, .18, sign.yaw);
+      dressFrontage(p, design, volumes[0], details, this.infrastructureIndex, { solid });
+    };
+    for (const p of this.anchors) if (inBounds(p, minX, minZ, maxX, maxZ)) registerBuilding(p);
     // Each block considers a halo wider than two maximum lot radii. A stable
     // priority comparison against every overlapping candidate produces the
     // same owner regardless of generation order or cache eviction.
@@ -394,23 +432,23 @@ export class VerticalMetropolis {
       if (!inBounds(p, minX, minZ, maxX, maxZ)) continue;
       if (lots.query(p.lot.minX, p.lot.minZ, p.lot.maxX, p.lot.maxZ).some(other => other.candidate !== p &&
         (other.candidate.priority < p.priority || other.candidate.priority === p.priority && other.candidate.id < p.id) && lotsOverlap(p.lot, other))) continue;
-      const physical = buildingBoxes(p);
-      p.box = physical[0]; p.sign = buildingSign(p, this.plan); buildings.push(p); colliders.push(...physical);
-      p.steps = entranceSteps(p, buildingEntrances(p), terrainHeight); colliders.push(...p.steps);
+      registerBuilding(p);
       // The rear yard is planted (or stacked with cargo) along the building's
       // whole width: one spot per 12 m of frontage.
-      const freight = districtStyle(districtAt(p.x, p.z)).freight, spots = Math.max(1, Math.floor(p.w / 12));
+      const freight = p.type === 'warehouse' || p.type === 'factory', spots = Math.max(1, Math.floor(p.w / 12));
       for (let k = 0; k < spots; k++) {
         const yard = localPoint(p, (k - (spots - 1) / 2) * p.w / spots, -p.d / 2 - 2.5), variation = (p.variation + k * .37) % 1;
         const yardBox = orientedBox(yard.x, yard.z, 7, 3.6, p.yaw);
         if (p.variation <= .35 || frontageBlocked(yardBox, this.plan, 3) || isWater(yard.x, yard.z)) continue;
         const y = terrainHeight(yard.x, yard.z);
         if (freight) {
-          props.push({ ...yard, y, kind: 'cargo', yaw: p.yaw, tint: variation > .5 ? 0x879388 : 0x926f61 });
-          colliders.push(orientedBox(yard.x, yard.z, 6.2, 2.5, p.yaw, y + 2.5, y));
+          const cargo = orientedBox(yard.x, yard.z, 6.2, 2.5, p.yaw, y + 2.5, y,
+            { id: `cargo:${p.id}:${k}`, kind: 'cargo', y, tint: variation > .5 ? 0x879388 : 0x926f61 });
+          props.push(cargo);
+          colliders.push(cargo);
         } else {
           const planting = yardPlanting(yard, p.yaw, spots > 1 ? `yard:${p.id}:${k}` : `yard:${p.id}`, variation);
-          trees.push(planting.tree); colliders.push(treeCollider(planting.tree)); shrubs.push(...planting.shrubs);
+          trees.push(planting.tree); colliders.push(...treeColliders(planting.tree)); shrubs.push(...planting.shrubs);
         }
       }
     }
@@ -422,13 +460,16 @@ export class VerticalMetropolis {
     // every street door; it slides a few metres along its road to find room.
     const entrances = new Map();
     // Near another street, or on its own road's carriageway where that bends back.
-    const onOtherStreet = (x, y, z, segment) => this.roadIndex.query(x - 18, z - 18, x + 18, z + 18).some(o => {
+    const onOtherStreet = (x, y, z, segment, setback = 8) => this.roadIndex.query(x - 26, z - 26, x + 26, z + 26).some(o => {
       if (o === segment) return false;
       const dx = o.b.x - o.a.x, dz = o.b.z - o.a.z, t = Math.max(0, Math.min(1, ((x - o.a.x) * dx + (z - o.a.z) * dz) / (dx * dx + dz * dz || 1)));
-      const reach = o.width / 2 + (o.road === segment.road ? .85 : 8);
+      const reach = o.width / 2 + (o.road === segment.road ? .85 : setback);
       return Math.hypot(x - o.a.x - dx * t, z - o.a.z - dz * t) < reach && Math.abs(o.a.y + (o.b.y - o.a.y) * t - y) < 3;
     });
-    const lampBlocked = (x, z, high) => [...lots.query(x - 9, z - 9, x + 9, z + 9).map(lot => lot.candidate), ...this.anchors.filter(a => Math.hypot(a.x - x, a.z - z) < 60)].some(p => {
+    // Diagonal links and tight corners can cross the kerb strip even well
+    // outside a junction. Check the actual walk path on this level.
+    const blocksWalk = (x, y, z, radius, height) => blocksFootway(networkFor(this.plan).walk, x, y, z, radius, height);
+    const furnitureBlocked = (x, z, high) => [...lots.query(x - 9, z - 9, x + 9, z + 9).map(lot => lot.candidate), ...this.anchors.filter(a => Math.hypot(a.x - x, a.z - z) < 60)].some(p => {
       const c = Math.cos(p.yaw), sn = Math.sin(p.yaw), dx = x - p.x, dz = z - p.z, lx = dx * c - dz * sn, lz = dx * sn + dz * c;
       if (Math.abs(lx) < p.w / 2 + .5 && Math.abs(lz) < p.d / 2 + .5) return true;
       if (high) return false;
@@ -445,6 +486,38 @@ export class VerticalMetropolis {
       if (!inBounds(f, minX, minZ, maxX, maxZ)) continue;
       const parts = segmentFeatures(s, this.plan); infrastructure.push(...parts); colliders.push(...parts);
       const order = s.index ?? s.segmentIndex ?? s.road?.points?.indexOf(s.a) ?? 0;
+      // Plant in the kerb strip between the lane and the pedestrian route.
+      // Keep the junction approaches, entrances and overhead structures clear.
+      if (s.width >= 7 && s.road.kind === 'road' && f.flatLength > 10 && Math.abs(f.y - terrainHeight(f.x, f.z)) < .25) {
+        const district = districtAt(f.x, f.z);
+        let firstPalm;
+        if (!districtStyle(district).freight) for (const side of [-1, 1]) {
+          if (order % 3 === 1 && side === (order % 2 ? 1 : -1)) continue;
+          const id = `kerb:${s.road.id}:${order}:${side}`, seed = hash(id);
+          if (s.width < 9 && seed % 3 === 0) continue;
+          const offset = side * (s.width * .5 + .7);
+          const x = f.x + f.nx * offset, z = f.z + f.nz * offset, y = terrainHeight(x, z);
+          // At skewed junctions the crosswalk and its diagonal approaches
+          // extend much farther up a boulevard than the painted junction.
+          if (isWater(x, z) || onOtherStreet(x, y, z, s, s.width >= 9 ? 25 : 13) || furnitureBlocked(x, z, false)) continue;
+          if (blocksWalk(x, y, z, .56, 6)) continue;
+          if (this.reserved.some(p => Math.hypot(x - p.x, z - p.z) < 8)) continue;
+          const envelope = { x, z, y: y + 4.65, w: 5, d: 5, h: 7.7 };
+          if (infrastructureIntersections(envelope, this.infrastructureIndex).length) continue;
+          const tree = { id, x, y, z, yaw: f.yaw, source: 'street', type: 'broadleaf',
+            species: seed % 5 === 0 || district.id === 'north-ridge' ? 'maple' : 'palm', size: .82 + (seed % 13) * .008 };
+          // Only hang lights over level shopping streets with matching
+          // palms, headroom above traffic, and no crossing infrastructure.
+          if (tree.species === 'palm' && s.width < 9 && Math.abs(f.pitch) < .025) {
+            if (side < 0) firstPalm = tree;
+            else if (firstPalm && Math.abs(firstPalm.y - y) < .17 && Math.abs(y - f.y) < .17) {
+              const span = { x: f.x, y: y + 4.8, z: f.z, w: s.width + 2, d: 1.4, h: 1.8, yaw: f.yaw };
+              if (!infrastructureIntersections(span, this.infrastructureIndex).length) tree.festoon = firstPalm;
+            }
+          }
+          trees.push(tree); colliders.push(...treeColliders(tree));
+        }
+      }
       if (order % 3 === 1 && f.flatLength > 5) {
         const high = elevated(s), side = order % 2 ? 1 : -1, offset = s.width / 2 + (high ? .65 : .9);
         // The stone shoulder extends 1.7 m beyond the lane: the pole stands on
@@ -456,19 +529,56 @@ export class VerticalMetropolis {
           const x = f.x + side * f.nx * offset + Math.sin(f.yaw) * shift, z = f.z + side * f.nz * offset + Math.cos(f.yaw) * shift;
           const half = (roadSlabDepth(s) - .12) / 2, shoulder = f.y - .12 - half + (half - normal.x * (x - f.x) - normal.z * (z - f.z)) / normal.y;
           const y = high ? shoulder : Math.max(terrainHeight(x, z), shoulder);
-          const lamp = { x, z, y, kind: 'lamp', yaw: f.yaw, tint: districtStyle(districtAt(x, z)).accent };
-          if (isWater(x, z) || lampBlocked(x, z, high) || !high && onOtherStreet(x, y, z, s) || !streetlightFits(lamp, this.infrastructureIndex)) continue;
-          // The post is solid; the arm overhead is out of reach.
-          props.push(lamp); colliders.push(orientedBox(x, z, .26, .26, 0, y + 8.6, y, { id: `lamp:${s.road?.id ?? ''}:${order}`, kind: 'lamp', walkable: false }));
+          const id = `lamp:${s.road?.id ?? ''}:${order}`;
+          const lamp = { id, x, z, y, kind: 'lamp', yaw: f.yaw, tint: districtStyle(districtAt(x, z)).accent };
+          if (isWater(x, z) || furnitureBlocked(x, z, high) || !high && onOtherStreet(x, y, z, s) || blocksWalk(x, y, z, .23, 8.54) || !streetlightFits(lamp, this.infrastructureIndex)) continue;
+          props.push(lamp);
+          const head = localPoint(lamp, 0, -.46);
+          colliders.push(
+            orientedBox(x, z, .32, .32, f.yaw, y + .55, y, { id, kind: 'lamp', walkable: false }),
+            orientedBox(x, z, .21, .21, f.yaw, y + 8.32, y + .55, { id: id + ':pole', kind: 'lamp', walkable: false }),
+            orientedBox(head.x, head.z, .28, 1.09, f.yaw, y + 8.54, y + 8.30, { id: id + ':head', kind: 'lamp', walkable: false }));
           break;
         }
       }
+      // Create bollards with the rest of the solid props, once per segment.
+      // Stay outside junction approaches and leave a gap beside each door.
+      if (s.width >= 9 && !elevated(s) && s.road.kind === 'road') {
+        for (let distance = 3; distance < f.length - 2; distance += 10) for (const side of [-1, 1]) {
+          const t = distance / f.length, offset = side * (s.width / 2 + .54);
+          const x = s.a.x + (s.b.x - s.a.x) * t + f.nx * offset, z = s.a.z + (s.b.z - s.a.z) * t + f.nz * offset;
+          const shoulder = s.a.y + (s.b.y - s.a.y) * t - (s.crossSlope ?? 0) * offset - .12;
+          const y = Math.max(terrainHeight(x, z), shoulder);
+          if (isWater(x, z) || onOtherStreet(x, y, z, s, 25) || furnitureBlocked(x, z, false)) continue;
+          if (blocksWalk(x, y, z, .13, .88)) continue;
+          if (this.reserved.some(p => Math.hypot(x - p.x, z - p.z) < 6)) continue;
+          const nearby = p => Math.abs(p.x - x) < 1.2 && Math.abs(p.z - z) < 1.2;
+          if (trees.some(nearby) || props.some(nearby)) continue;
+          const id = `bollard:${s.road.id}:${order}:${side}:${distance}`, w = .17, h = .88;
+          props.push({ id, x, y, z, w, h, kind: 'bollard', yaw: f.yaw });
+          colliders.push(orientedBox(x, z, w, w, f.yaw, y + h, y, { id, kind: 'bollard', walkable: false }));
+        }
+      }
     }
+    // Overhangs have their own shallow solids. Keeping them separate from
+    // the supports leaves the space underneath open to pedestrians.
+    const caps = [];
+    for (const p of infrastructure) {
+      let cap;
+      if (p.kind === 'pier' && p.w > 1) cap = orientedBox(p.x, p.z, 9, 2.4, p.yaw, p.maxY + .4, p.maxY - .2, { kind: 'pier-cap', walkable: false });
+      if (p.kind === 'kiosk') cap = orientedBox(p.x - .5, p.z, p.w + 2, p.d + .6, 0, p.maxY + .28, p.maxY, { kind: 'kiosk-roof' });
+      if (cap) {
+        cap.y = (cap.minY + cap.maxY) / 2;
+        cap.h = cap.maxY - cap.minY;
+        caps.push(cap);
+      }
+    }
+    infrastructure.push(...caps); colliders.push(...caps);
     const planting = pocketVegetation({ minX, minZ, maxX, maxZ, plan: this.plan, lots, anchors: this.anchors,
       reserved: this.reserved, infrastructure: this.infrastructureIndex });
     trees.push(...planting.trees); shrubs.push(...planting.shrubs); features.push(...planting.beds);
-    colliders.push(...planting.trees.map(treeCollider));
-    const block = { bx, bz, buildings, trees, shrubs, props, features, colliders, infrastructure, park: false };
+    colliders.push(...planting.trees.flatMap(treeColliders));
+    const block = { bx, bz, buildings, trees, shrubs, props, features, colliders, infrastructure };
     this.blocks.set(key, block); this.generated++;
     while (this.blocks.size > CACHE_LIMIT) this.blocks.delete(this.blocks.keys().next().value);
     return block;
@@ -485,8 +595,11 @@ export class VerticalMetropolis {
       p.box.minX - radius <= x && p.box.maxX + radius >= x && p.box.minZ - radius <= z && p.box.maxZ + radius >= z));
   }
   collidersIn(minX, minZ, maxX, maxZ) {
-    const box = { minX, minZ, maxX, maxZ };
-    return this.area(minX, minZ, maxX, maxZ).flatMap(block => block.colliders.filter(p => boundsOverlap(p, box)));
+    return this.area(minX, minZ, maxX, maxZ).flatMap(block => {
+      if (!block.colliders.length) return [];
+      block.index ??= new SpatialGrid(block.colliders, 16);
+      return block.index.query(minX, minZ, maxX, maxZ);
+    });
   }
 }
 
@@ -498,7 +611,7 @@ export function createVerticalGroundGeometry() {
     const px = -span + x * TERRAIN_GRID, pz = -span + z * TERRAIN_GRID;
     positions.push(px, terrainHeight(px, pz) - .035, pz); uv.push(px / 8, pz / 8);
     const district = districtAt(px, pz), style = districtStyle(district);
-    color.setHex(style.freight ? 0x4f5555 : district.id.includes('shadow') ? 0x48414e : district.id.includes('south') ? 0x48554c : 0x4d5c61);
+    color.setHex(style.freight ? 0x87878a : district.id.includes('shadow') ? 0x927d78 : district.id.includes('south') ? 0xb79979 : 0xb7aba0);
     vertexColors.push(color.r, color.g, color.b);
   }
   for (let z = 0; z < count; z++) for (let x = 0; x < count; x++) {
@@ -514,66 +627,116 @@ export function createVerticalGroundGeometry() {
 
 function industrialWallMaterial() {
   const width = 256, height = 128, data = new Uint8Array(width * height * 4);
+  const orm = new Uint8Array(width * height * 4), norm = new Uint8Array(width * height * 4);
+  const heights = new Float32Array(width * height);
   // One shared 8 x 6 metre tile: two structural bays with panel joints,
   // clerestory glazing and louvres. Even the shortest warehouse gets a full bay.
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const bayX = x % 128, panelY = y % 64;
     const shade = 178 + (Math.floor(x / 32) * 3 + Math.floor(y / 32) * 5) % 11;
-    let rgb = [shade, shade + 3, shade + 4];
-    if (x % 32 < 2) rgb = [154, 161, 163];
-    if (bayX < 4 || panelY < 2) rgb = [111, 125, 132];
+    let rgb = [shade, shade + 3, shade + 4], rough = 158, metal = 110, h = 0.65 + Math.sin(x * 0.785) * 0.05;
+    if (x % 32 < 2) { rgb = [154, 161, 163]; rough = 132; metal = 140; h = 0.8; }
+    if (bayX < 4 || panelY < 2) { rgb = [111, 125, 132]; rough = 180; metal = 80; h = 0.38; }
     if (bayX >= 13 && bayX < 115 && y >= 89 && y < 117) {
       const frame = bayX < 17 || bayX >= 111 || y < 92 || y >= 114 || (bayX - 13) % 26 < 3;
       rgb = frame ? [93, 110, 118] : [123, 154, 161];
+      rough = frame ? 105 : 28; metal = frame ? 165 : 95; h = frame ? 0.85 : 0.16;
     }
-    if (bayX >= 82 && bayX < 111 && y >= 30 && y < 47) rgb = y % 4 < 2 ? [90, 105, 112] : [141, 150, 151];
-    data.set([...rgb, 255], (y * width + x) * 4);
+    if (bayX >= 82 && bayX < 111 && y >= 30 && y < 47) {
+      const slat = y % 4 < 2;
+      rgb = slat ? [90, 105, 112] : [141, 150, 151];
+      rough = 140; metal = 135; h = slat ? 0.35 : 0.78;
+    }
+    const at = (y * width + x) * 4;
+    data.set([...rgb, 255], at);
+    orm.set([255, rough, metal, 255], at);
+    heights[y * width + x] = h;
   }
-  const atlas = new THREE.DataTexture(data, width, height);
-  atlas.name = 'industrial-wall-panels'; atlas.colorSpace = THREE.SRGBColorSpace;
-  atlas.wrapS = atlas.wrapT = THREE.RepeatWrapping;
-  atlas.magFilter = THREE.LinearFilter; atlas.minFilter = THREE.LinearMipmapLinearFilter;
-  atlas.generateMipmaps = true; atlas.anisotropy = 4; atlas.needsUpdate = true;
-  const material = new THREE.MeshStandardMaterial({ color: 0xffffff, map: atlas, roughness: .96, metalness: .02 });
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const xm = (x - 1 + width) % width, xp = (x + 1) % width, ym = (y - 1 + height) % height, yp = (y + 1) % height;
+    const dx = (heights[y * width + xp] - heights[y * width + xm]) * 2.0;
+    const dy = (heights[yp * width + x] - heights[ym * width + x]) * 2.0;
+    const inv = 1 / Math.hypot(dx, dy, 1);
+    const at = (y * width + x) * 4;
+    norm[at] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+    norm[at + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+    norm[at + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+    norm[at + 3] = 255;
+  }
+  const makeTex = (buf, name, srgb) => {
+    const t = new THREE.DataTexture(buf, width, height); t.name = name;
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true; return t;
+  };
+  const ormMap = makeTex(orm, 'industrial-wall-orm', false), normalMap = makeTex(norm, 'industrial-wall-normal', false);
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff, map: makeTex(data, 'industrial-wall-panels', true),
+    roughnessMap: ormMap, metalnessMap: ormMap, normalMap, normalScale: new THREE.Vector2(0.8, 0.8),
+    roughness: 1, metalness: 1, envMapIntensity: 1.15,
+  });
   material.onBeforeCompile = shader => { shader.vertexShader = `attribute vec2 facadeSpan;\n${shader.vertexShader}`.replace('#include <uv_vertex>', `#include <uv_vertex>
     #ifdef USE_INSTANCING
       float wallWidth = dot(facadeSpan, vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz)));
-      vMapUv *= vec2(wallWidth / 8.0, length(instanceMatrix[1].xyz) / 6.0);
+      vec2 indScale = vec2(wallWidth / 8.0, length(instanceMatrix[1].xyz) / 6.0);
+      vMapUv *= indScale;
+      #ifdef USE_ROUGHNESSMAP
+        vRoughnessMapUv *= indScale;
+      #endif
+      #ifdef USE_METALNESSMAP
+        vMetalnessMapUv *= indScale;
+      #endif
+      #ifdef USE_NORMALMAP
+        vNormalMapUv *= indScale;
+      #endif
     #endif`); };
-  material.customProgramCacheKey = () => 'industrial-wall-metres-v2';
+  material.customProgramCacheKey = () => 'industrial-wall-metres-v3';
   return material;
 }
 
-function palette() {
+function palette({ advert, lettering }) {
   const materials = {
+    advert, lettering,
     facade: createFacadeMaterial(),
     industrial: industrialWallMaterial(),
-    stone: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .96, metalness: .02 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x456875, emissive: 0x0e2530, emissiveIntensity: .3, roughness: .73, metalness: .12 }),
-    glow: new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
-    road: new THREE.MeshStandardMaterial({ color: 0x263641, roughness: 1, metalness: 0 }),
-    paint: new THREE.MeshStandardMaterial({ color: 0xb7bcaf, roughness: 1, metalness: 0 }),
+    stone: createConcreteMaterial(),
+    metal: createMetalMaterial(),
+    glass: createGlassMaterial(),
+    glazing: new THREE.MeshStandardMaterial({ roughness: .12, metalness: .21, transparent: true, opacity: .14, depthWrite: false }),
+    foliage: createFoliageMaterial(),
+    bark: createBarkMaterial(),
+    glow: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    lampPool: createLampPoolMaterial(),
+    road: createRoadMaterial(),
+    paint: createRoadPaintMaterial(),
   };
   for (const [name, mat] of Object.entries(materials)) mat.name = `vertical-${name}`;
   return materials;
 }
 
 export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
-  const masterPlan = createMasterPlan(), metropolis = new VerticalMetropolis(masterPlan, reservedWorldObjects), mats = palette(), terrain = createTerrainMaterials({ vertexColors: true });
+  const street = streetMaterials();
+  const masterPlan = createMasterPlan(), metropolis = new VerticalMetropolis(masterPlan, reservedWorldObjects), mats = palette(street), terrain = createTerrainMaterials({ vertexColors: true });
   const buildingSigns = createBuildingSignMaterial(), interiorClip = interiorClipUniforms(), viewCutaway = viewCutawayUniforms();
-  for (const material of [mats.facade, mats.industrial, mats.stone, mats.glass]) patchInteriorClip(material, interiorClip);
+  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.advert]) patchInteriorClip(material, interiorClip);
+  const openings = createWindowOpenings();
+  openings.patch(mats.facade);
+  openings.patch(mats.industrial);
   // Buildings, their fittings and signs open up between the camera and the player.
-  for (const material of [mats.facade, mats.industrial, mats.stone, mats.glass, mats.glow, buildingSigns]) patchViewCutaway(material, viewCutaway);
+  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.advert, mats.lettering, mats.glow, buildingSigns]) patchViewCutaway(material, viewCutaway);
   terrain.grass.vertexColors = false;
   // Pedestrian structures reuse the existing paving map on their actual slab,
   // keeping texture scale stable without adding a second coplanar top surface.
   const pedestrianPaving = terrain.paving.clone(); pedestrianPaving.name = 'vertical-pedestrian-paving';
-  pedestrianPaving.vertexColors = false; pedestrianPaving.color.setHex(0x64787b);
+  pedestrianPaving.vertexColors = false; pedestrianPaving.color.setHex(0xae9580);
+  pedestrianPaving.userData.wetnessUniform = terrain.paving.userData.wetnessUniform;
   pedestrianPaving.onBeforeCompile = terrain.paving.onBeforeCompile;
   pedestrianPaving.customProgramCacheKey = terrain.paving.customProgramCacheKey;
+  const spill = streetLighting();
+  for (const m of [mats.facade, mats.metal, mats.stone, mats.road, mats.bark, mats.foliage, terrain.paving, pedestrianPaving]) spill.patch(m);
   const ground = new THREE.Mesh(createVerticalGroundGeometry(), terrain.paving); ground.name = 'Afterlight continuous terrain';
   ground.receiveShadow = true; ground.userData.resident = true; ground.matrixAutoUpdate = false; scene.add(ground);
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_LIMIT * 2 + 500, WORLD_LIMIT * 2 + 500), new THREE.MeshStandardMaterial({ color: 0x123444, roughness: .88, metalness: .03 }));
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_LIMIT * 2 + 500, WORLD_LIMIT * 2 + 500), createWaterMaterial());
   water.name = 'Blackwater Bay'; water.rotation.x = -Math.PI / 2; water.position.y = WATER_LEVEL; water.userData.resident = true; scene.add(water);
   const signs = [], supportCache = new WeakMap();
   function supportCollider(s) {
@@ -596,24 +759,28 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     near(x, z, radius = 8) { return this.query(x - radius, z - radius, x + radius, z + radius); },
     along(origin, direction, distance) { const x = origin.x + direction.x * distance, z = origin.z + direction.z * distance; return this.query(Math.min(origin.x, x) - .5, Math.min(origin.z, z) - .5, Math.max(origin.x, x) + .5, Math.max(origin.z, z) + .5); },
   };
-  function buildBuilding(p, add) {
+  function buildBuilding(p, add, lights) {
     const design = buildingDesign(p), volumes = buildingVolumes(p, design);
     const tint = new THREE.Color(design.color).lerp(new THREE.Color(p.tint), .22).getHex();
     const part = (piece, detail = false) => {
       const point = localPoint(p, piece.x, piece.z);
-      add(mats[piece.mat], point.x, p.y + piece.y, point.z, piece.w, piece.h, piece.d, p.yaw + (piece.yaw ?? 0),
-        piece.tint ?? tint, detail, piece.shape ?? 'box', 0, 0, piece.mat === 'facade' ? facadeUV(design.surface, design.windowLighting) : null,
+      const rect = piece.mat === 'facade' ? facadeUV(design.surface, design.windowLighting) : null;
+      add(piece.shape === 'storefrontGlass' ? mats.glazing : mats[piece.mat], point.x, p.y + piece.y, point.z, piece.w, piece.h, piece.d, p.yaw + (piece.yaw ?? 0),
+        piece.tint ?? tint, detail, piece.shape ?? 'box', 0, 0, rect,
         piece.mat === 'facade' ? design.windowSeed : null);
     };
-    part({ mat: 'stone', x: 0, z: 0, y: -(p.y - p.ground) / 2, w: p.w + 1.7,
-      h: p.y - p.ground + .18, d: p.d + 1.7, tint: colors.concrete, shape: footprintShape(p.footprint) });
+    const base = p.foundation;
+    part({ mat: 'stone', x: 0, z: 0, y: (base.minY + base.maxY) / 2 - p.y, w: base.w,
+      h: base.maxY - base.minY, d: base.d, tint: colors.concrete, shape: footprintShape(base.footprint) });
     for (const volume of volumes) {
       part(volume);
       if (volume.cap) part({ ...volume, mat: 'stone', y: volume.y + volume.h / 2 + .25, h: .5, tint: design.trim });
-      if (volume.planter) part({ ...volume, shape: 'crown', y: volume.y + volume.h / 2 + .25,
+      if (volume.planter) part({ ...volume, mat: 'foliage', shape: 'crown', y: volume.y + volume.h / 2 + .25,
         w: volume.w * .46, h: .32, d: volume.d * .46, tint: 0x799660 }, true);
     }
-    for (const piece of buildingDetails(p, design, volumes)) part(piece, piece.detail);
+    const details = buildingDetails(p, design, volumes);
+    for (const piece of details) part(piece, piece.detail);
+    dressFrontage(p, design, volumes[0], details, metropolis.infrastructureIndex, { materials: mats, add, lights });
     for (const s of p.steps ?? []) add(mats.stone, s.x, (s.minY + s.maxY) / 2, s.z, s.w, s.maxY - s.minY, s.d, s.yaw, 0x7d8a8c, false);
     const sign = p.sign;
     add(mats.stone, sign.x - Math.sin(sign.yaw) * .13, sign.y, sign.z - Math.cos(sign.yaw) * .13, sign.w + .24, sign.h + .2, .18, sign.yaw, colors.dark, false);
@@ -621,12 +788,21 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
   }
   function buildRoad(s, add) {
     const f = roadFrame(s); if (f.flatLength < .01) return;
-    const roll = -Math.atan(s.crossSlope ?? 0);
+    const roll = -Math.atan(s.crossSlope ?? 0), high = elevated(s);
     // Curved segments overlap far enough for the outside driving lane to stay
     // on the deck. Metadata specifies horizontal extension at each endpoint.
     for (const solid of roadSolidRecipes(s)) {
       const deck = solid.kind === 'road-deck';
       add(deck ? mats.stone : mats.road, solid.x, solid.y, solid.z, solid.w, solid.h, solid.d, solid.yaw, deck ? 0x667b82 : undefined, false, 'box', solid.pitch, solid.roll);
+      // Box girders follow the same bank and grade as the carriageway.
+      // All the bands stay within the slab's vertical clearance.
+      if (deck && high) for (const side of [-1, 1]) {
+        const offset = side * solid.w / 2, x = f.x + f.nx * offset, z = f.z + f.nz * offset;
+        const y = solid.y - (s.crossSlope ?? 0) * offset;
+        add(mats.metal, x, y, z, .15, solid.h * .97, solid.d, f.yaw, 0x253742, false, 'box', f.pitch, roll);
+        add(mats.metal, x, y + solid.h * .35, z, .29, .13, solid.d, f.yaw, 0xa49176, false, 'box', f.pitch, roll);
+        add(mats.glow, x, y - solid.h * .26, z, .18, .055, f.length * .88, f.yaw, 0xfbb36d, false, 'box', f.pitch, roll);
+      }
     }
     const crossings = masterPlan.roadIndex.query(f.x - 18, f.z - 18, f.x + 18, f.z + 18);
     const clearMark = p => !crossings.some(q => {
@@ -635,13 +811,45 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
       const dx = q.b.x - q.a.x, dz = q.b.z - q.a.z, t = Math.max(0, Math.min(1, ((p.x - q.a.x) * dx + (p.z - q.a.z) * dz) / (dx * dx + dz * dz)));
       return Math.hypot(p.x - q.a.x - dx * t, p.z - q.a.z - dz * t) < q.width / 2 + 2;
     });
+    // Segments vary in length. Divide each into complete runs so the kerb
+    // and road paint meet at joints, then break both at crossings.
+    if (s.width >= 7) {
+      const count = Math.ceil(f.length / 2.5), span = f.length / count;
+      for (let i = 0; i < count; i++) {
+        const t = (i + .5) / count;
+        const p = { x: s.a.x + (s.b.x - s.a.x) * t, y: s.a.y + (s.b.y - s.a.y) * t, z: s.a.z + (s.b.z - s.a.z) * t };
+        if (!clearMark(p)) continue;
+        for (const side of [-1, 1]) {
+          const edge = side * s.width / 2, y = p.y - (s.crossSlope ?? 0) * edge;
+          const border = (mat, inset, dy, w, h, d, tint) => {
+            const offset = edge - side * inset;
+            add(mat, p.x + f.nx * offset, y + dy, p.z + f.nz * offset, w, h, d, f.yaw, tint, true, 'box', f.pitch, roll);
+          };
+          border(mats.paint, .27, .018, .105, .008, span - .01, s.width < 9 ? 0xcfc5ab : 0xe0a641);
+          if (!high) {
+            border(mats.stone, -.14, -.075, .28, .23, span - .025, i % 3 ? 0xb8aea0 : 0x9e9990);
+            border(mats.metal, -.32, -.035, .08, .102, span - .008, 0x584637);
+            if (i === 1 && span > 1) {
+              // A slotted storm drain, flush against the edge of the lane.
+              border(mats.metal, .146, .023, .265, .014, .788, 0x222c33);
+              for (let k=-5; k<=5; k++) {
+                add(mats.metal, p.x+f.nx*(edge-side*.145)+Math.sin(f.yaw)*k*.069,
+                  y+.034-Math.sin(f.pitch)*k*.069, p.z+f.nz*(edge-side*.145)+Math.cos(f.yaw)*k*.069,
+                  .238,.012,.028,f.yaw,0x818583,true,'box',f.pitch,roll);
+              }
+            }
+            if (i % 2 === 0) border(mats.glow,-.135,.046,.069,.012,.18,0xffc083);
+          }
+        }
+      }
+    }
     for (let distance = 3; distance < f.length - 2; distance += 10) {
       const t = distance / f.length, p = { x: s.a.x + (s.b.x - s.a.x) * t, y: s.a.y + (s.b.y - s.a.y) * t, z: s.a.z + (s.b.z - s.a.z) * t };
       if (!clearMark(p)) continue;
-      add(mats.paint, p.x, p.y + .035, p.z, .16, .012, 3.2, f.yaw, undefined, true, 'box', f.pitch, roll);
+      add(mats.paint, p.x, p.y + .035, p.z, .16, .012, 3.2, f.yaw, 0xe2e6e0, true, 'box', f.pitch, roll);
       if (s.width > 19) for (const side of [-1, 1]) {
         const offset = side * s.width * .25;
-        add(mats.paint, p.x + f.nx * offset, p.y + .035 - (s.crossSlope ?? 0) * offset, p.z + f.nz * offset, .12, .012, 3.2, f.yaw, undefined, true, 'box', f.pitch, roll);
+        add(mats.paint, p.x + f.nx * offset, p.y + .035 - (s.crossSlope ?? 0) * offset, p.z + f.nz * offset, .12, .012, 3.2, f.yaw, 0xe2e6e0, true, 'box', f.pitch, roll);
       }
     }
   }
@@ -649,52 +857,95 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     const slab = supportSolidRecipe(s);
     add(pedestrianPaving, slab.x, slab.y, slab.z, slab.w, slab.h, slab.d, slab.yaw ?? 0, undefined, false, 'box', slab.pitch ?? 0);
     if (s.kind === 'deck' || (!s.a && s.width && s.depth)) {
-      add(mats.glow, s.x, s.y - .18, s.z + s.depth / 2 + .01, s.width * .9, .11, .08, colors.cyan, false);
+      for (const side of [-1, 1]) for (const yaw of [0, Math.PI / 2]) {
+        const length = yaw ? s.depth : s.width, offset = side * (yaw ? s.width : s.depth) / 2;
+        const x = s.x + Math.sin(yaw) * offset, z = s.z + Math.cos(yaw) * offset;
+        add(mats.metal, x, s.y - .33, z, length, .61, .13, yaw, 0x353c41);
+        add(mats.metal, x, s.y - .13, z, length, .16, .21, yaw, 0xb9936c);
+        add(mats.glow, x, s.y - .49, z, length * .97, .056, .16, yaw, 0x93e5db);
+      }
+      for (let x = -s.width / 2 + 2; x < s.width / 2; x += 4) {
+        add(mats.metal, s.x + x, s.y - .65, s.z, .34, .08, s.depth, 0, 0x273139, true);
+        for (const side of [-1, 1]) add(mats.glow, s.x + x, s.y - .7, s.z + side * (s.depth / 2 - 2.4),
+          .11, .025, 3, 0, 0xffd79c, true);
+      }
     } else if (s.a && s.b) {
       const f = roadFrame(s);
       for (const side of [-1, 1]) add(mats.glow, f.x + side * f.nx * (s.width / 2 - .15), f.y + .025, f.z + side * f.nz * (s.width / 2 - .15), .09, .012, f.length, f.yaw, colors.cyan, false, 'box', f.pitch);
     }
   }
+  function buildRail(p, add) {
+    // The cap, lower panel and posts fit the original .95 m collision hull.
+    const road = p.w > .2, base = road ? .45 : .18;
+    const rail = (along, up, w, h, length, tint, detail = false) => {
+      const z = Math.cos(p.pitch) * along + Math.sin(p.pitch) * up;
+      const y = Math.cos(p.pitch) * up - Math.sin(p.pitch) * along;
+      add(mats.metal, p.x + Math.sin(p.yaw) * z, p.y + y, p.z + Math.cos(p.yaw) * z,
+        w, h, length, p.yaw, tint, detail, 'box', p.pitch);
+    };
+    rail(0, -.475 + base / 2, p.w, base, p.length, 0x43525c);
+    rail(0, .413, p.w, .124, p.length, road ? 0xbfc4ba : 0xba9069);
+    rail(0, .132, p.w * .4, .05, p.length, 0x708589, true);
+    const count = Math.ceil(p.length / 2.2);
+    for (let i = 0; i <= count; i++) rail((i / count - .5) * (p.length - .13), 0, p.w * .72, .85, .12, 0x37424a);
+  }
   stream.populate = cell => {
+    const lights = cell.streetLights = [];
     const add = (mat, x, y, z, w, h, d, yaw = 0, tint, detail = false, shape = 'box', pitch = 0, roll = 0, uvRect = null, windowSeed = null) => stream.add(mat, x, y, z, w, h, d, yaw, tint, detail, shape, cell, pitch, roll, uvRect, windowSeed);
     for (const block of metropolis.area(cell.x, cell.z, cell.x + CHUNK_SIZE, cell.z + CHUNK_SIZE)) {
-      for (const p of block.buildings) if (inCell(p, cell)) buildBuilding(p, add);
+      for (const p of block.buildings) if (inCell(p, cell)) buildBuilding(p, add, lights);
       for (const p of block.trees) if (inCell(p, cell)) for (const part of treeParts(p)) {
-        add(mats.stone, part.x, part.y, part.z, part.w, part.h, part.d, 0, part.tint, part.detail, part.shape);
+        const mat = part.shape.endsWith('Trunk') ? mats.bark
+          : part.shape === 'box' || part.shape === 'circle' ? mats.stone : mats.foliage;
+        add(mat, part.x, part.y, part.z, part.w, part.h, part.d, part.yaw ?? 0, part.tint, part.detail, part.shape, part.pitch ?? 0, part.roll ?? 0);
+        if (p.source === 'street' && part.shape.endsWith('Trunk')) {
+          if (p.festoon) festoon(part, treeParts(p.festoon)[0], mats, add, lights);
+          add(mats.glow,p.x,p.y+.342,p.z,1.067,.033,1.067,0,0xffbe75,true,'circle');
+          for (let i=0; i<3; i++) {
+            const turn = i * 2.094 + part.yaw;
+            add(mats.foliage,p.x+Math.sin(turn)*.246,p.y+.48,p.z+Math.cos(turn)*.246,.51,.65,.52,turn,0xbadb8c,true,'terraceGarden');
+          }
+          lights.push({ x:p.x,y:p.y,z:p.z,tint:0xffbb74,radius:2.16,power:.47 });
+        }
       }
       for (const p of block.shrubs) if (inCell(p, cell)) for (const part of shrubParts(p)) {
-        add(mats.stone, part.x, part.y, part.z, part.w, part.h, part.d, 0, part.tint, part.detail, part.shape);
+        add(mats.foliage, part.x, part.y, part.z, part.w, part.h, part.d, part.yaw ?? 0, part.tint, part.detail, part.shape, part.pitch ?? 0, part.roll ?? 0);
       }
       for (const p of block.features) if (inCell(p, cell)) {
         add(terrain.grass, p.x, p.y, p.z, p.w, p.h, p.d, 0, p.tint, false, p.shape, p.pitch, p.roll);
       }
       for (const p of block.props) if (inCell(p, cell)) {
         if (p.kind === 'lamp') {
-          add(mats.stone, p.x, p.y + 4.3, p.z, .18, 8.6, .18, p.yaw, colors.dark, true);
-          add(mats.stone, p.x, p.y + 8.4, p.z, .32, .24, 2.1, p.yaw, colors.dark, true);
-          add(mats.glow, p.x, p.y + 8.26, p.z, .23, .1, 1.7, p.yaw, 0xbfe3d7, true);
+          lights.push({ x: p.x, y: p.y, z: p.z, tint: 0xffdcac, radius: 7, power: .48 });
+          add(mats.metal, p.x, p.y, p.z, 1, 1, 1, p.yaw, colors.dark, true, 'lampBody');
+          add(mats.glow, p.x, p.y, p.z, 1, 1, 1, p.yaw, 0xfff0d4, true, 'lampGlow');
+          add(mats.lampPool, p.x, p.y + .05, p.z, 11, 11, 1, p.yaw, undefined, true, 'plane', -Math.PI / 2);
+        } else if (p.kind === 'bollard') {
+          add(mats.metal, p.x, p.y + p.h / 2, p.z, p.w, p.h, p.w, p.yaw, 0x3b4d59, true, 'bollard');
+          add(mats.glow, p.x, p.y + .755, p.z, .175, .048, .175, p.yaw, 0xffb25b, true, 'circle');
+          add(mats.metal, p.x, p.y + .028, p.z, .28, .14, .28, p.yaw, 0x4e5659, true, 'circle');
         } else {
-          add(mats.stone, p.x, p.y + 1.25, p.z, 6.2, 2.5, 2.5, p.yaw, p.tint, true);
+          add(mats.stone, p.x, (p.minY + p.maxY) / 2, p.z, p.w, p.maxY - p.minY, p.d, p.yaw, p.tint, true);
           for (let i = -2; i <= 2; i++) {
-            const rib = localPoint(p, i * 1.1, 1.26); add(mats.stone, rib.x, p.y + 1.25, rib.z, .06, 2.3, .04, p.yaw, colors.dark, true);
+            const rib = localPoint(p, i * 1.1, 1.26); add(mats.metal, rib.x, p.y + 1.25, rib.z, .06, 2.3, .04, p.yaw, colors.dark, true);
           }
         }
       }
       for (const p of block.infrastructure) if (inCell(p, cell)) {
         if (p.kind === 'embankment') add(mats.stone, p.x, p.y, p.z, p.w, p.h, p.length, p.yaw, 0x667b82, false, 'box', p.pitch, p.roll);
-        else if (p.kind === 'pier') {
+        else if (p.kind === 'pier' || p.kind === 'pier-cap') {
           add(mats.stone, p.x, p.y, p.z, p.w, p.h, p.d, p.yaw, 0x627984, false);
-          if (p.w > 1) add(mats.stone, p.x, p.maxY + .1, p.z, 9, .6, 2.4, p.yaw, 0x627984, false);
         } else if (p.kind === 'planter') {
           add(mats.stone, p.x, p.y, p.z, p.w, .7, p.d, 0, 0x5d7378, false);
-          add(mats.stone, p.x, p.maxY + .35, p.z, (p.w - .4) / 2, .425, (p.d - .4) / 2, 0, 0x567e67, false, 'crown');
-          for (const side of [-1, 1]) add(mats.stone, p.x, p.maxY + .47, p.z + side * p.d * .27,
+          add(mats.foliage, p.x, p.maxY + .35, p.z, (p.w - .4) / 2, .425, (p.d - .4) / 2, 0, 0x567e67, false, 'crown');
+          for (const side of [-1, 1]) add(mats.foliage, p.x, p.maxY + .47, p.z + side * p.d * .27,
             (p.w - .5) * .42, .55, p.d * .16, 0, side > 0 ? 0x79955e : 0x63876d, true, 'crown');
         } else if (p.kind === 'kiosk') {
           add(mats.stone, p.x, p.y, p.z, p.w, 3.2, p.d, 0, 0x435e68, false);
-          add(mats.stone, p.x - .5, p.maxY + .16, p.z, p.w + 2, .28, p.d + .6, 0, 0x9a8b83, false);
           add(mats.glass, p.x - p.w / 2 - .02, p.floor + 1.6, p.z, .06, 1.5, p.d * .72, 0, undefined, false);
-        } else add(mats.stone, p.x, p.y, p.z, p.w, .95, p.length, p.yaw, 0x79939c, false, 'box', p.pitch);
+        } else if (p.kind === 'kiosk-roof') {
+          add(mats.metal, p.x, p.y, p.z, p.w, p.h, p.d, p.yaw, 0x9a8b83, false);
+        } else if (p.kind === 'rail') buildRail(p, add);
       }
     }
     for (const s of masterPlan.roadIndex.query(cell.x - 48, cell.z - 48, cell.x + CHUNK_SIZE + 48, cell.z + CHUNK_SIZE + 48)) if (inCell(center(s), cell)) buildRoad(s, add);
@@ -703,7 +954,7 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
       if (inCell(p, cell)) buildSupport(s, add);
     }
   };
-  const labels = wayfindingSigns(metropolis.infrastructureIndex);
+  const labels = metropolis.labels;
   if (typeof document !== 'undefined') {
     for (const p of labels) {
       const texture = signTexture(p.title, p.subtitle, '#8de1d7'), geometry = new THREE.PlaneGeometry(p.w, p.h), material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
@@ -715,9 +966,8 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
       }
     }
   }
-  const plan = { ...masterPlan, buildings: [], trees: [], features: [], props: [] };
   // Windows broken this session: drawn on the facades, open in the hulls.
-  const windows = createWindowBreakage(scene, metropolis);
+  const windows = createWindowBreakage(scene, metropolis, { openings });
   patchViewCutaway(windows.mesh.material, viewCutaway);
   // Interiors: a building's context swaps its solid shell for walkable rooms.
   const interiorContextAt = (x, y, z) => {
@@ -729,17 +979,37 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
   };
   const planNear = (x, z) => metropolis.buildingsNear(x, z, 1).map(cachedInteriorPlan).find(Boolean) ?? null;
   // Everything this city put in the scene, and the materials and textures it made.
+  function setAtmosphere(state) {
+    if (!state) return;
+    if (mats.road.userData.wetnessUniform) mats.road.userData.wetnessUniform.value = state.wetness ?? 0;
+    terrain.paving.userData.wetnessUniform.value = state.wetness;
+    mats.advert.color.setScalar(state.rain ? 1.35 : 1.8);
+    mats.glow.color.setScalar(1.85 + state.windowGlow * 1.85);
+    mats.lettering.color.setScalar(2.2 + state.windowGlow);
+    buildingSigns.color.setScalar(1.45);
+    if (mats.facade.userData.windowGlowUniform) mats.facade.userData.windowGlowUniform.value = state.windowGlow ?? 0.3;
+    mats.lampPool.opacity = state.lightPool ?? 0;
+    spill.setStrength(state.id === 'daylight' ? .58 : state.id === 'dusk' ? 1.45 : 1.86);
+  }
+  function tick(dt) {
+    if (water.material.userData.timeUniform) water.material.userData.timeUniform.value += dt;
+    if (mats.foliage.userData.timeUniform) mats.foliage.userData.timeUniform.value += dt;
+  }
   function dispose() {
-    windows.dispose();
+    windows.dispose(); openings.dispose(); spill.dispose();
     scene.remove(ground, water, ...signs);
     const materials = new Set([...Object.values(mats), ...Object.values(terrain), pedestrianPaving, buildingSigns, water.material, ...signs.map(sign => sign.material)]);
     for (const geometry of new Set([ground.geometry, water.geometry, ...signs.map(sign => sign.geometry)])) geometry.dispose();
+    const textures = new Set();
     for (const material of materials) {
-      for (const key of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'alphaMap']) material[key]?.dispose?.();
+      for (const key of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'alphaMap']) {
+        if (material[key]) textures.add(material[key]);
+      }
       material.dispose();
     }
+    for (const texture of textures) texture.dispose();
   }
-  return { ground, water, signs, dispose, wayfinding: labels, colliders: [], buildings: [], mapInfo: [], mapRoads: masterPlan.roads, roadIndex: masterPlan.roadIndex, spatial, metropolis, plan, masterPlan,
-    interiorContextAt, planNear, interiorClip, viewCutaway, windows, spatialFor: context => context ? interiorSpatial(spatial, context, windows) : spatial,
-    mapView: { x: SHOWCASE.x, z: SHOWCASE.z, span: 1200 * CITY_SCALE }, terrainHeight, surfaceHeight: (...args) => masterPlan.surfaceHeight(...args), reflection() {} };
+  return { ground, water, signs, dispose, setAtmosphere, tick, materials: mats, ready: street.ready, wayfinding: labels, spatial, metropolis, masterPlan,
+    interiorContextAt, planNear, interiorClip, viewCutaway, windows, openings, spill, spatialFor: context => context ? interiorSpatial(spatial, context, windows) : spatial,
+    mapView: { x: SHOWCASE.x, z: SHOWCASE.z, span: 1200 * CITY_SCALE }, terrainHeight, surfaceHeight: masterPlan.surfaceHeight };
 }

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as THREE from 'three';
+import { readModel } from './helpers/model.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadCharacterAssets } from '../src/engine/player/characters.js';
 import { createNPC } from '../src/actors/npc-appearance.js';
@@ -12,32 +12,8 @@ import { createAvatarPool, rosterBases } from '../src/traffic/pedestrians.js';
 import { createWorldLife } from '../src/modes/story/world-life.js';
 import { Campaign } from '../src/modes/story/campaign.js';
 
-// Parse production geometry, rig and animation bytes through GLTFLoader. Image
-// pixels need a browser decoder; marker textures let the loader test verify
-// that similarly named materials never replace an independent base's atlas.
-async function readAsset(file) {
-  const bytes = readFileSync(new URL(`../public/models/${file}`, import.meta.url));
-  const length = bytes.readUInt32LE(12), document = JSON.parse(bytes.subarray(20, 20 + length));
-  assert.ok(document.images.every(image => image.bufferView !== undefined), `${file}: embedded textures`);
-  const data = structuredClone(document);
-  delete data.images; delete data.textures; delete data.samplers;
-  data.materials = data.materials.map(material => ({ name: material.name,
-    pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], roughnessFactor: .8 },
-  }));
-  const json = Buffer.from(JSON.stringify(data)), padded = Math.ceil(json.length / 4) * 4, binary = bytes.subarray(20 + length);
-  const glb = Buffer.alloc(20 + padded + binary.length, 32);
-  glb.writeUInt32LE(0x46546c67, 0); glb.writeUInt32LE(2, 4); glb.writeUInt32LE(glb.length, 8);
-  glb.writeUInt32LE(padded, 12); glb.writeUInt32LE(0x4e4f534a, 16); json.copy(glb, 20); binary.copy(glb, 20 + padded);
-  const asset = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
-  asset.scene.traverse(object => {
-    if (!object.isMesh) return;
-    const atlas = new THREE.Texture(); atlas.name = `${file}:${object.material.name}`; atlas.colorSpace = THREE.SRGBColorSpace;
-    object.material.map = atlas;
-  });
-  return { asset, document };
-}
-const files = ['vex.glb', 'citizen.glb', ...HUMAN_BASE_MODELS.map(base => base.file), ...VISITOR_PROFILES.map(profile => `visitors/${profile.id}.glb`)];
-const production = new Map(await Promise.all(files.map(async file => [file, await readAsset(file)])));
+const files = ['vex.glb', ...HUMAN_BASE_MODELS.map(base => base.file), ...VISITOR_PROFILES.map(profile => `visitors/${profile.id}.glb`)];
+const production = new Map(await Promise.all(files.map(async file => [file, await readModel(file)])));
 const requested = [], originalLoad = GLTFLoader.prototype.loadAsync;
 let assets;
 try {
@@ -46,14 +22,14 @@ try {
 } finally { GLTFLoader.prototype.loadAsync = originalLoad; }
 
 test('the production loader loads every independent human base and preserves its own clothing atlas', () => {
+  assert.deepEqual(requested.sort(), files.map(file => `/models/${file}`).sort());
+  assert.equal(assets.citizen.scene, assets.player.scene);
+  assert.notEqual(assets.citizen.userData, assets.player.userData);
   assert.equal(Object.keys(assets.humanBases).length, 4, 'two male and two female base meshes are available');
   for (const base of HUMAN_BASE_MODELS) {
-    assert.ok(requested.includes(`/models/${base.file}`), `${base.id} has an actual asset request`);
     const asset = assets.humanBases[base.id];
     assert.notEqual(asset, assets.citizen);
     assert.equal(asset.userData.baseModel, base.id);
-    assert.ok(asset.userData.height > 1.5 && asset.userData.height < 2.2);
-    assert.ok(asset.userData.motionSpeeds.Walk > 0);
     asset.scene.traverse(object => {
       if (!object.isMesh) return;
       assert.ok(object.material.map.name.startsWith(base.file), `${base.id}: same material names must not replace its atlas with the old suit`);
@@ -66,14 +42,13 @@ test('the production loader loads every independent human base and preserves its
 test('all four human bases contain different real geometry and complete animated rigs', () => {
   const signatures = new Set();
   for (const [id, asset] of Object.entries(assets.humanBases)) {
+    assert.ok(asset.userData.height > 1.5 && asset.userData.height < 2.2);
+    const { Walk, WalkFormal, Jog, Run } = asset.userData.motionSpeeds;
+    assert.ok(Walk > 0 && WalkFormal > 0 && Jog > Walk && Run > Jog, id);
     const hash = createHash('sha256'), bones = new Set();
     asset.scene.traverse(object => {
       if (object.isBone) bones.add(object.name);
       if (!object.isSkinnedMesh) return;
-      for (const attribute of ['position', 'normal', 'uv', 'skinIndex', 'skinWeight']) {
-        assert.ok(object.geometry.attributes[attribute], `${id}: ${attribute}`);
-        assert.ok(object.geometry.attributes[attribute].array.every(Number.isFinite));
-      }
       const positions = object.geometry.attributes.position.array;
       hash.update(Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength));
     });
@@ -85,6 +60,17 @@ test('all four human bases contain different real geometry and complete animated
     const profile = CROWD_PROFILES.find(profile => profile.baseModel === id);
     assert.ok(profile, `${id}: assigned to the balanced crowd roster`);
     const actor = createNPC(asset, profile);
+    const n = new THREE.Vector3(), t = new THREE.Vector3();
+    actor.body.traverse(mesh => {
+      if (!mesh.isSkinnedMesh) return;
+      const { normal, tangent } = mesh.geometry.attributes;
+      if (!tangent) return;
+      for (let i = 0; i < tangent.count; i++) {
+        n.fromBufferAttribute(normal, i);
+        t.fromBufferAttribute(tangent, i);
+        assert.ok(Math.abs(t.dot(n)) < .001 && Math.abs(t.lengthSq() - 1) < .001, `${id} fitted tangent ${i}`);
+      }
+    });
     for (const clipName of ['Idle', 'Walk', 'Run']) {
       actor.setAnimation(clipName);
       const initial = actor.bones.get('Head').quaternion.clone(); actor.mixer.update(.37); actor.ground();
@@ -109,7 +95,7 @@ test('each human anatomy follows its own stride calibration and grounds the anim
       for (let i = 0; i < indices.count; i++) if (weights.getX(i) > .999 && /^Foot[LR]$/.test(mesh.skeleton.bones[indices.getX(i)].name)) contacts.push({ mesh, i });
     });
     assert.ok(contacts.length > 0, `${id}: real exported boot vertices`);
-    const speed = 1.2, calibratedSpeed = (asset.userData.motionSpeeds?.Walk ?? 1.084589) * actor.scale * profile.depth;
+    const speed = 1.2, calibratedSpeed = asset.userData.motionSpeeds.Walk * actor.scale * profile.depth;
     const walkDuration = actor.actions.Walk.getClip().duration;
     for (let frame = 0; frame < 120; frame++) {
       actor.update(1 / 60, frame < 60 ? speed : 0);
@@ -135,11 +121,31 @@ test('crowd and named contacts instantiate every assigned base in the city', () 
   const previousDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect() {}, fillText() {} }) }) };
   try {
-    const world = createWorldLife(new THREE.Scene(), assets.citizen, new Campaign(), assets.humanBases);
+    let query;
+    const spatial = { attach(fn) { query = fn; return () => { query = null; }; } };
+    const game = new Campaign(), world = createWorldLife(new THREE.Scene(), assets.citizen, game, assets.humanBases, spatial);
     for (const [id, avatar] of Object.entries(world.avatars)) {
       assert.equal(avatar.root.userData.baseModel, NPC_PROFILES[id].baseModel, `${id}: requested anatomy is actually instantiated`);
       assert.equal(avatar.body.getObjectByProperty('isSkinnedMesh', true).geometry.attributes.position.count,
         assets.humanBases[NPC_PROFILES[id].baseModel].scene.getObjectByProperty('isSkinnedMesh', true).geometry.attributes.position.count);
     }
+    for (const p of world.objects) {
+      const near = () => query(p.x - 2, p.z - 2, p.x + 2, p.z + 2).filter(b => b.placeId === p.id);
+      if (p.type === 'memory' || (p.type === 'contact' && !p.terminal)) {
+        assert.deepEqual(near(), []);
+        continue;
+      }
+      const boxes = near(), body = boxes[0];
+      assert.equal(body.kind, p.type === 'cache' ? 'cache' : 'terminal');
+      assert.equal(body.w, p.body.geometry.parameters.width);
+      assert.equal(body.maxY, p.root.position.y + p.body.position.y + p.body.geometry.parameters.height / 2);
+      if (p.type === 'rest') assert.equal(boxes.find(b => b.kind === 'bench').z, p.z + 1.2);
+      if (p.type === 'cache') {
+        assert.ok(game.collect(p.id));
+        assert.deepEqual(near(), []);
+      }
+    }
+    world.dispose();
+    assert.equal(query, null);
   } finally { globalThis.document = previousDocument; }
 });

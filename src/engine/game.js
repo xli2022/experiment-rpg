@@ -1,15 +1,17 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createWorld, CUTAWAY, cutawayTargets, blockingSurfaces, createCutawayFader } from '../world/index.js';
+import { loadWorldModels } from '../world/world-models.js';
+import { DEFAULT_ATMOSPHERE } from '../world/atmosphere.js';
+import { setCarTemplate } from '../traffic/car-model.js';
+import { createPostProcessing } from './post-processing.js';
 import { terrainHeight } from '../world/master-plan.js';
 import { levelY, roomAt } from '../world/interior-plan.js';
 import { toLocal } from '../world/interior-physics.js';
 import { ResolutionGovernor } from '../world/world-stream.js';
 import { createTraffic } from '../traffic/index.js';
-import { clamp, damp, angleDelta, moveWithCollisions, carCollider, findExitPosition, stepVehicle, rayObstructionDistance, circleHitsBox, overlapsHeight, supportHeight } from '../core/physics.js';
+import { clamp, damp, angleDelta, moveWithCollisions, moveCarWithCollisions, carCollider, findExitPosition, stepVehicle, rayObstructionDistance, circleHitsBox, overlapsHeight, supportHeight } from '../core/physics.js';
+import { vehicleBody, TYRE_RADIUS } from '../core/vehicle-dimensions.js';
 import { findSpawnPosition } from '../core/spawn.js';
 import { RENDER_PROFILES } from '../core/quality.js';
 import { Input } from './input.js';
@@ -29,7 +31,7 @@ import { gameClock } from './clock.js';
 import { DialogueVoice } from './voice.js';
 import { createResidentChat, facingResident } from './residents/conversation.js';
 import { walkerResident, occupantResident } from './residents/persona.js';
-import { loadCharacterAssets, createCharacter, animateCharacter, characterShot } from './player/characters.js';
+import { loadCharacterAssets, createCharacter, animateCharacter, characterShot, setWeaponTemplate, setBackPackTemplate } from './player/characters.js';
 import { beginJump, stepJump, resetFall } from './player/jump.js';
 import { createParachute, updateParachute } from './player/parachute.js';
 import { MOVEMENT, footVelocity } from './player/locomotion.js';
@@ -53,8 +55,8 @@ export async function createGame({ canvas, modes }) {
   const voice = new DialogueVoice({ storage });
   const vector = new THREE.Vector3(), cameraRig = createCameraRig(), cutawayFader = createCutawayFader();
   let cutawaySurfaces = [];
-  let renderer, composer, bloom, world, character, hud, input, scene, camera, traffic, shadows, contactShadows, parachute, effects, weapon, ui, assets, residents;
-  let driving = null, nearestCar = null, quality = 'high', animationId, cameraYaw = 0, cameraPitch = .12, fps = 60, lastFrame = performance.now(), lastUI = 0, lastSavedAt = 0;
+  let renderer, post, world, character, hud, input, scene, camera, traffic, shadows, contactShadows, parachute, effects, weapon, ui, assets, residents;
+  let driving = null, nearestCar = null, quality = 'high', atmospherePreset = DEFAULT_ATMOSPHERE, animationId, cameraYaw = 0, cameraPitch = .12, fps = 60, lastFrame = performance.now(), lastUI = 0, lastSavedAt = 0;
   let definition = null, mode = null, host = null, contactSourcesRef = new Set(), owned = [];
 
   // --- Modes ---------------------------------------------------------------
@@ -86,7 +88,11 @@ export async function createGame({ canvas, modes }) {
       instance = await next.create(nextHost, { fresh });
       definition = next; host = nextHost; mode = instance;
       const spot = mode.spawn?.() ?? world.spawn;
-      placeAt(spot, { cameraYaw: spot.cameraYaw ?? spot.yaw ?? world.spawn.yaw, cameraPitch: spot.cameraPitch ?? .12 });
+      const yaw = spot.cameraYaw ?? spot.yaw ?? world.spawn.yaw;
+      // The picker already has live traffic. Keep it continuous when walking
+      // into the same street, and refresh it on an actual change of location.
+      const cut = Math.hypot(player.x - spot.x, player.y - (spot.y ?? player.y), player.z - spot.z) > .5;
+      placeAt(spot, { cameraYaw: yaw, cameraPitch: spot.cameraPitch ?? spot.pitch ?? world.spawn.pitch, playerYaw: yaw, cut });
     } catch (error) {
       // Leave nothing of a mode that failed to start, and stay on the picker.
       mode = definition = host = null;
@@ -95,7 +101,6 @@ export async function createGame({ canvas, modes }) {
       throw error;
     }
     try { storage.setItem(LAST_MODE_KEY, id); } catch { /* The choice lasts for this session. */ }
-    $('brand-mode').textContent = (definition.brand ?? definition.title).toUpperCase();
     state.started = true; state.paused = false; document.body.classList.add('playing'); $('welcome').classList.add('hidden');
     input.setEnabled(true); audio.init(); renderer.compile(scene, camera); residents.wake();
     hud.notify(mode.welcome?.() ?? `${definition.title.toUpperCase()} // The city is yours.`, 7);
@@ -111,8 +116,8 @@ export async function createGame({ canvas, modes }) {
     mode = definition = host = null; state.started = false;
     teardown(instance, instanceHost);
     if (toPicker) {
-      ui.close(); input.setEnabled(false); document.body.classList.remove('playing'); $('brand-mode').textContent = 'CHOOSE A WAY TO PLAY';
-      placeAt(world.spawn, { cameraYaw: world.spawn.yaw, cameraPitch: world.spawn.pitch });
+      ui.close(); input.setEnabled(false); document.body.classList.remove('playing');
+      showPromenade();
       renderPicker(); $('welcome').classList.remove('hidden'); $('start-button')?.focus();
     }
   }
@@ -210,6 +215,7 @@ export async function createGame({ canvas, modes }) {
       $('voice-settings-note').textContent = state.supported ? 'Spoken dialogue uses your browser’s voices. Subtitles stay on. Sound effects have a separate speaker button.' : 'This browser has no speech service. All dialogue remains available as subtitles.';
     });
     $('quality').addEventListener('change', e => setQuality(e.target.value));
+    $('atmosphere')?.addEventListener('change', e => setAtmosphere(e.target.value));
     $('sensitivity').addEventListener('input', e => { input.sensitivity = Number(e.target.value); });
     window.addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); applyResolution(); });
   }
@@ -228,15 +234,22 @@ export async function createGame({ canvas, modes }) {
     ui.open('city-map'); mode?.mapOpened?.(); $('close-map').focus();
     drawMaps(true);
   }
+  function setAtmosphere(value) {
+    const state = world.setAtmosphere(value);
+    atmospherePreset = world.atmosphere.preset;
+    try { storage.setItem('afterlight.atmosphere', atmospherePreset); } catch { /* Session-only fallback. */ }
+    const weather = $('weather-status');
+    if (weather && state?.weatherText) weather.textContent = state.weatherText;
+    shadows.invalidate();
+  }
   function setQuality(value) {
     quality = value;
     resolution.reset();
     shadows.setQuality(quality); traffic.setQuality(quality);
-    if (quality === 'high' && !composer) {
-      composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
-      bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .31, .55, 1.03); composer.addPass(bloom); composer.addPass(new OutputPass());
-    } else if (quality === 'low' && composer) {
-      for (const pass of composer.passes) pass.dispose?.(); composer.dispose(); composer = bloom = null;
+    if (quality === 'high' && !post) {
+      post = createPostProcessing(renderer, scene, camera);
+    } else if (quality === 'low' && post) {
+      post.dispose(); post = null;
     }
     camera.far = quality === 'high' ? 720 : 600; camera.updateProjectionMatrix();
     world.setQuality(quality, { far: camera.far });
@@ -244,7 +257,7 @@ export async function createGame({ canvas, modes }) {
   }
   function applyResolution() {
     renderer.setPixelRatio(Math.min(devicePixelRatio, RENDER_PROFILES[quality].dpr) * resolution.scale);
-    if (composer) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight); }
+    post?.setSize(innerWidth, innerHeight, renderer.getPixelRatio());
   }
 
   // --- Collision helpers -----------------------------------------------------
@@ -273,6 +286,11 @@ export async function createGame({ canvas, modes }) {
     // Car materials are cached and shared with the remaining traffic.
     owned.splice(owned.indexOf(car), 1);
   }
+  function showPromenade() {
+    const view = world.promenade;
+    placeAt(view, { cameraYaw: view.yaw, cameraPitch: view.pitch });
+  }
+
   /** Move the player (and camera) to a spot. By default a cut, so traffic and shadows reset too. */
   function placeAt(spot, { cameraYaw: yaw, cameraPitch: pitch, playerYaw, cut = true } = {}) {
     if (cut) residents?.finish({ commit: false, focus: state.started && !state.paused });
@@ -438,7 +456,8 @@ export async function createGame({ canvas, modes }) {
   function tryVault(reach, yaws) {
     if (driving || player.climb || player.vault || player.parachute || !player.interior?.inside) return false;
     for (const yaw of yaws) {
-      const ahead = vaultWindowAhead(player, world.windows.find, player.interior.id, yaw, reach), vault = ahead && planVault(player, ahead.hit);
+      const ahead = vaultWindowAhead(player, world.windows.find, player.interior.id, yaw, reach);
+      const vault = ahead && planVault(player, ahead.hit, nearbyColliders(player.x, player.z, 4));
       if (!vault) continue;
       if (!world.windows.has(ahead.hit.p.id, ahead.hit.pane.key)) breakWindow(new THREE.Vector3(ahead.point.x, ahead.point.y, ahead.point.z), new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)));
       startVault(player, vault);
@@ -470,7 +489,8 @@ export async function createGame({ canvas, modes }) {
       const delta = stepVehicle(driving, axes.y, axes.x, input.keys.has('Space'), dt);
       const previousSpeed = driving.speed;
       const colliders = nearbyColliders(driving.x, driving.z, 6, driving);
-      const collision = moveWithCollisions(driving, delta.x, delta.z, 1.6, colliders, world.limit);
+      driving.steer = damp(driving.steer ?? 0, -.5 * axes.x, 10, dt);
+      const collision = moveCarWithCollisions(driving, delta.x, delta.z, colliders, world.limit);
       const floor = groundAt(driving.x, driving.z, driving.y + .75);
       if (floor >= driving.y - .8) { driving.y = floor; driving.velocityY = 0; }
       else { driving.velocityY = (driving.velocityY ?? 0) - dt * 22; driving.y = Math.max(floor, driving.y + driving.velocityY * dt); }
@@ -486,7 +506,9 @@ export async function createGame({ canvas, modes }) {
       const rightY = groundAt(driving.x + Math.cos(driving.yaw), driving.z - Math.sin(driving.yaw), driving.y + 1);
       const leftY = groundAt(driving.x - Math.cos(driving.yaw), driving.z + Math.sin(driving.yaw), driving.y + 1);
       driving.root.rotation.set(clamp(Math.atan2(frontY - rearY, 3), -.3, .3), driving.yaw, clamp(Math.atan2(rightY - leftY, 2), -.15, .15), 'YXZ');
-      for (const wheel of driving.wheels) wheel.rotation.x -= driving.speed * dt / .44;
+      for (const wheel of driving.wheels) {
+        wheel.rotation.set(wheel.rotation.x - driving.speed * dt / (TYRE_RADIUS * wheel.scale.y), wheel.position.z < 0 ? driving.steer : 0, 0, 'YXZ');
+      }
       player.x = driving.x; player.y = driving.y; player.z = driving.z; player.yaw = driving.yaw; player.groundY = floor;
       if (Math.abs(look.x) < .001 && Math.abs(driving.speed) > 1.8) cameraYaw += angleDelta(cameraYaw, driving.yaw) * (1 - Math.exp(-2.1 * dt));
       audio.update(driving.speed, !state.paused);
@@ -511,7 +533,7 @@ export async function createGame({ canvas, modes }) {
         if (aiming || firing) player.yaw += angleDelta(player.yaw, cameraYaw) * (1 - Math.exp(-MOVEMENT.turn * dt));
         const groundY = groundAt(player.x, player.z, player.y + .35);
         const wasGliding = !!player.parachute;
-        stepJump(player, dt, groundY);
+        stepJump(player, dt, groundY, colliders);
         // A running jump that meets a window carries on out through it.
         if (player.jumpPhase && player.jumpPhase !== 'land' && amount > .2) tryVault(VAULT.airReach, [Math.atan2(-delta.x, -delta.z)]);
         if (player.parachute && !wasGliding) {
@@ -531,15 +553,20 @@ export async function createGame({ canvas, modes }) {
     character.root.position.set(player.x, player.y + .05, player.z); character.root.rotation.y = player.yaw;
     const height = Math.max(0, player.y - player.groundY);
     animateCharacter(character, weapon?.enabled && (input?.aiming || input?.firing), dt, { speed: player.speed, climb: player.climb ?? player.vault, parachute: player.parachute, jumpPhase: player.jumpPhase, jumpTime: player.jumpTime, height, groundHeight: player.groundY, verticalSpeed: player.velocityY, pitch: cameraPitch, reloading: weapon?.reloading ?? 0 });
+    if (!weapon?.enabled) character.gun.visible = false;
     updateParachute(parachute, player, dt);
   }
   function updateContactShadows() {
     const items = [];
     for (const car of owned) if (car.root.visible && car.root.parent) {
-      items.push({ x: car.x, z: car.z, y: car.y + .055, yaw: car.yaw, pitch: car.root.rotation.x, roll: car.root.rotation.z, width: 3.2, length: 6 });
+      const [sx, , sz] = vehicleBody(car).scale;
+      items.push({ x: car.x, z: car.z, y: car.y + .055, yaw: car.yaw, pitch: car.root.rotation.x, roll: car.root.rotation.z, width: 3.2 * sx, length: 6 * sz });
     }
-    for (const car of traffic.cars) items.push({ x: car.x, z: car.z, y: car.y + .055, yaw: car.yaw, pitch: car.pitch, roll: car.roll, width: 3.2, length: 6 });
-    if (!driving && !player.climb) {
+    for (const car of traffic.cars) {
+      const [sx, , sz] = vehicleBody(car).scale;
+      items.push({ x: car.x, z: car.z, y: car.y + .055, yaw: car.yaw, pitch: car.pitch, roll: car.roll, width: 3.2 * sx, length: 6 * sz });
+    }
+    if (character.root.visible && !player.climb) {
       const height = Math.max(0, player.y - player.groundY);
       items.push({ x: player.x, z: player.z, y: player.groundY + .055, width: 1.8, length: 1.8, opacity: 1 / (1 + height * .5) });
     }
@@ -567,7 +594,7 @@ export async function createGame({ canvas, modes }) {
     camera.lookAt(cameraRig.look.x, cameraRig.look.y + recoil * .045, cameraRig.look.z);
     camera.fov = damp(camera.fov, aiming ? 48 : driving ? 66 + Math.abs(driving.speed) * .16 : 62 + glide * 4, 8, dt); camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    character.root.visible = !driving;
+    character.root.visible = !!mode && !driving;
   }
   function drawMaps(expandedOnly = false) {
     const goal = mode?.objective?.() ?? null;
@@ -612,7 +639,7 @@ export async function createGame({ canvas, modes }) {
     if (now - lastUI > 85) {
       hud.update({ state, player, driving, nearestCar, fps, prompt: liftPrompt() ?? (state.started ? mode?.interactable?.(player) ?? residentPrompt() ?? windowPrompt() ?? hijackPrompt() : null), weapon, label: mode?.label ?? definition?.title?.toUpperCase() ?? 'AFTERLIGHT' });
       if (state.started) mode?.hud?.({ player, goal, time: state.time });
-      drawMaps();
+      if (state.started) drawMaps();
       $('game-time').textContent = gameClock(state.time).text;
       lastUI = now;
     }
@@ -622,7 +649,8 @@ export async function createGame({ canvas, modes }) {
     renderer.info.reset();
     frameCosts.updateMs = damp(frameCosts.updateMs, performance.now() - updateStart, 3, dt);
     const renderStart = performance.now();
-    if (quality === 'high') composer.render(); else renderer.render(scene, camera);
+    post?.setSpeed(driving ? Math.abs(driving.speed) : 0, dt);
+    if (quality === 'high' && post) post.composer.render(); else renderer.render(scene, camera);
     frameCosts.renderMs = damp(frameCosts.renderMs, performance.now() - renderStart, 3, dt);
   }
 
@@ -640,7 +668,7 @@ export async function createGame({ canvas, modes }) {
       shadows: { ...shadows.snapshot(), contacts: contactShadows.snapshot() }, traffic: traffic.snapshot(), occupants: traffic.occupants.snapshot(),
       voice: voice.snapshot(), residents: { ...residents.snapshot(), nearby: residentCandidates().map(c => ({ x: c.x, y: c.y, z: c.z, distance: Math.hypot(c.x - player.x, c.z - player.z), c })).sort((a, b) => a.distance - b.distance).slice(0, 5).map(({ c, ...near }) => ({ ...near, inSight: inSight(c), yaw: c.person.occupant?.yaw ?? c.person.yaw,
         resident: c.indoors ? occupantResident(c.person, world.districtAt(c.x, c.z)) : walkerResident(c.person, world.districtAt(c.x, c.z)) })), ahead: !!residentAhead() },
-      city: { span: world.limit * 2, areaKm2: (world.limit * 2 / 1000) ** 2, districts: world.districts.length, roads: world.plan.roads.length, vertical: true },
+      city: { span: world.limit * 2, areaKm2: (world.limit * 2 / 1000) ** 2, districts: world.districts.length, roads: world.masterPlan.roads.length, vertical: true },
       character: { bones: character.bones.size, animations: Object.keys(character.clips), activeAnimation: character.animation, jumpPhase: player.jumpPhase, speed: player.speed, combatWeight: character.combatWeight, crowdCount: traffic.pedestrians.count, crowdDrawCalls: traffic.pedestrians.drawCalls, muzzle: character.muzzle.getWorldPosition(new THREE.Vector3()).toArray() },
       camera: { x: camera.position.x, y: camera.position.y, z: camera.position.z, fov: camera.fov, aspect: camera.aspect },
       cutaway: cutawaySurfaces.map(s => ({ id: s.box.id, fade: s.fade })),
@@ -651,6 +679,21 @@ export async function createGame({ canvas, modes }) {
       ...(mode?.snapshot?.() ?? {}),
     };
   }
+  async function loadPolishAssets() {
+    const loader = new GLTFLoader();
+    const base = `${import.meta.env?.BASE_URL ?? '/'}models/`;
+    const load = file => loader.loadAsync(`${base}${file}`).catch(() => null);
+    const [, car, pistol, pack] = await Promise.all([
+      loadWorldModels(),
+      load('vehicles/archer-gt.glb'),
+      load('props/ghost-pistol.glb'),
+      load('props/vex-pack.glb'),
+    ]);
+    if (car) setCarTemplate(car.scene);
+    if (pistol) setWeaponTemplate(pistol.scene);
+    if (pack) setBackPackTemplate(pack.scene);
+  }
+
   // --- Boot ---------------------------------------------------------------
   async function boot() {
     const mobile = matchMedia('(pointer: coarse)').matches;
@@ -664,12 +707,27 @@ export async function createGame({ canvas, modes }) {
     // Wait briefly for the local UI font before drawing the permanent sign textures.
     await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1000))]);
     $('loading-text').textContent = 'BUILDING AFTERLIGHT / STREETS, SKYWAYS & STORIES...';
-    assets = await loadCharacterAssets();
-    world = createWorld({ scene, renderer });
+    [assets] = await Promise.all([loadCharacterAssets(), loadPolishAssets()]);
+    const savedAtmosphere = storage.getItem('afterlight.atmosphere') || DEFAULT_ATMOSPHERE;
+    world = createWorld({ scene, renderer, atmosphere: savedAtmosphere });
+    atmospherePreset = world.atmosphere.preset;
+    const atmosphereSelect = $('atmosphere'), weatherStatus = $('weather-status');
+    if (atmosphereSelect) atmosphereSelect.value = atmospherePreset;
+    if (weatherStatus && world.atmosphere.state?.weatherText) weatherStatus.textContent = world.atmosphere.state.weatherText;
     character = createCharacter(assets.player); scene.add(character.root);
     parachute = createParachute(); character.root.add(parachute.root);
     traffic = createTraffic({ scene, world, assets });
-    shadows = createShadows(renderer, scene, world.atmosphere.moon, { dynamicRoots: [traffic.root, character.root, ...traffic.pedestrians.people.map(p => p.root), ...traffic.occupants.avatars.map(p => p.root)] });
+    const actors = [character.root, ...traffic.pedestrians.people.map(p => p.root), ...traffic.occupants.avatars.map(p => p.root)];
+    const wardrobe = new Set();
+    for (const root of actors) root.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      for (const material of [mesh.material].flat()) if (material.isMeshStandardMaterial) wardrobe.add(material);
+    });
+    for (const material of wardrobe) {
+      world.spill.patch(material);
+      world.interiors.actors.patch(material);
+    }
+    shadows = createShadows(renderer, scene, world.atmosphere.moon, { dynamicRoots: [traffic.root, ...actors] });
     contactShadows = createContactShadows(scene);
     effects = createEffects(scene);
     hud = new HUD(world);
@@ -696,8 +754,17 @@ export async function createGame({ canvas, modes }) {
     quality = input.touch ? 'low' : 'high'; $('quality').value = quality;
     setQuality(quality);
     setupUI();
-    placeAt(world.spawn, { cameraYaw: world.spawn.yaw, cameraPitch: world.spawn.pitch });
+    showPromenade();
     traffic.update(0, { player, vehicle: driving, camera, range: RENDER_PROFILES[quality].actors });
+    // Show the picker over a furnished street on the first frame. The far
+    // skyline continues streaming under the normal per-frame budget.
+    await world.ready;
+    for (let step = 0; step < 3 || world.stream.queue[0]?.distance < 65; step++) {
+      const now = performance.now() / 1000;
+      if (step < 3) world.interiors.update(player, null, now, 0);
+      world.stream.update(camera, player, now, true);
+      await new Promise(requestAnimationFrame);
+    }
     renderPicker();
     renderer.compile(scene, camera);
     $('loading').style.opacity = '0'; setTimeout(() => $('loading').classList.add('hidden'), 500);

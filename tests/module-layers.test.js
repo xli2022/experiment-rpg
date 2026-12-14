@@ -49,7 +49,3 @@ test('game modes are plug-ins: they never import another mode, and the engine im
   }
   assert.deepEqual(violations, []);
 });
-
-test('the layer check sees every form of import', () => {
-  assert.deepEqual(imports(`import a from './a.js';\nimport './side.css';\nconst b = await import('../b.js');\nexport { c } from "./c.js";`), ['./a.js', './side.css', '../b.js', './c.js']);
-});

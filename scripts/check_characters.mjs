@@ -19,7 +19,7 @@ try {
   });
   page.on('requestfailed', request => errors.push(`${request.url()}: ${request.failure()?.errorText}`));
   await page.goto(new URL('tools/characters.html', process.env.CHARACTERS_URL || 'http://127.0.0.1:5173/').href);
-  await page.waitForFunction(() => window.__CHARACTER_STUDIO__, { timeout: 90000 });
+  await page.waitForFunction(() => window.__CHARACTER_STUDIO__, null, { timeout: 90000 });
   const collections = await page.evaluate(() => window.__CHARACTER_STUDIO__.collections);
   for (const [collection, ids] of Object.entries(collections)) {
     for (let index = 0; index < Math.ceil(ids.length / 4); index++) {
@@ -52,9 +52,12 @@ try {
   assert.equal([...residents.values()].filter(actor => actor.gender === 'woman').length, 10, 'ten female human residents');
   // Real city shader compilation and crowd integration are exercised on their
   // own page so gallery environment lighting cannot hide game-only failures.
+  // Headless software rendering needs time for the city's first shader pass.
+  page.setDefaultTimeout(180000);
+  await page.setViewportSize({ width: 960, height: 540 });
   await page.goto(process.env.CHARACTERS_URL || 'http://127.0.0.1:5173/');
-  await page.waitForFunction(() => window.__AFTERLIGHT__, { timeout: 90000 });
-  await page.locator('#start-button').click();
+  await page.waitForFunction(() => window.__AFTERLIGHT__);
+  await page.locator('[data-mode-start="free-roam"]').click();
   await page.waitForFunction(() => window.__AFTERLIGHT__.snapshot().started);
   await page.keyboard.down('w');
   await page.waitForTimeout(1200);

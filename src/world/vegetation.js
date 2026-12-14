@@ -1,4 +1,6 @@
-import { seededRandom, orientedBox, circleHitsBox } from '../core/physics.js';
+import { Box3, Euler, Matrix4, Vector3 } from 'three';
+import { seededRandom, orientedBox, orientedPrism, circleHitsBox } from '../core/physics.js';
+import { TRUNK_BOUNDS } from './trunk-bounds.js';
 import { districtAt, terrainHeight, isWater, WATER_LEVEL } from './master-plan.js';
 import { infrastructureIntersections } from './infrastructure-clearance.js';
 import { WORLD_LIMIT } from './world-config.js';
@@ -10,62 +12,114 @@ const hash = text => {
   return (n ^ n >>> 16) >>> 0;
 };
 const greens = [0x537d58, 0x648766, 0x718957, 0x476e5e, 0x7d965d];
+const mapleTints = [0xb94435, 0xc75832, 0xa83834, 0xd07638];
+const coniferTints = [0x446b55, 0x51785e, 0x3b5e4c, 0x5c8058];
+const palmTints = [0x5e8a4c, 0x6c9452, 0x548248];
 const palettes = {
-  southward: { density: .94, evergreen: .12 },
-  'ember-heights': { density: .88, evergreen: .4 },
-  stacks: { density: .84, evergreen: .2 },
-  'west-end': { density: .78, evergreen: .28 },
-  'east-reach': { density: .8, evergreen: .2 },
-  citadel: { density: .66, evergreen: .5 },
-  core: { density: .58, evergreen: .4 },
-  shadowmarket: { density: .68, evergreen: .2 },
-  cut: { density: .7, evergreen: .45 },
-  'north-ridge': { density: .6, evergreen: .6 },
-  foundry: { density: .36, evergreen: .6 },
-  'void-port': { density: .32, evergreen: .55 },
-  'silver-delta': { density: .48, evergreen: .3 },
+  southward: { density: .94, evergreen: .12, palmRate: .32, mapleRate: .24 },
+  'ember-heights': { density: .88, evergreen: .4, palmRate: .08, mapleRate: .32 },
+  stacks: { density: .84, evergreen: .2, palmRate: .14, mapleRate: .22 },
+  'west-end': { density: .78, evergreen: .28, palmRate: .12, mapleRate: .24 },
+  'east-reach': { density: .8, evergreen: .2, palmRate: .30, mapleRate: .24 },
+  citadel: { density: .66, evergreen: .5, palmRate: .18, mapleRate: .22 },
+  core: { density: .58, evergreen: .4, palmRate: .26, mapleRate: .22 },
+  shadowmarket: { density: .68, evergreen: .2, palmRate: .16, mapleRate: .26 },
+  cut: { density: .7, evergreen: .45, palmRate: .10, mapleRate: .18 },
+  'north-ridge': { density: .6, evergreen: .6, palmRate: .04, mapleRate: .22 },
+  foundry: { density: .36, evergreen: .6, palmRate: .05, mapleRate: .16 },
+  'void-port': { density: .32, evergreen: .55, palmRate: .18, mapleRate: .14 },
+  'silver-delta': { density: .48, evergreen: .3, palmRate: .34, mapleRate: .18 },
 };
 
-// Geometry scales match World's radius-one crown/cone/trunk primitives. All
-// species reuse the city material and existing instanced geometry batches.
+const SPECIES_CONFIG = {
+  oakA: { trunk: 'treeOakATrunk', canopy: 'treeOakACanopy', tints: greens },
+  oakB: { trunk: 'treeOakBTrunk', canopy: 'treeOakBCanopy', tints: greens },
+  maple: { trunk: 'treeMapleTrunk', canopy: 'treeMapleCanopy', tints: mapleTints },
+  palm: { trunk: 'treePalmTrunk', canopy: 'treePalmCanopy', tints: palmTints },
+  cypress: { trunk: 'treeCypressTrunk', canopy: 'treeCypressCanopy', tints: coniferTints },
+  pine: { trunk: 'treePineTrunk', canopy: 'treePineCanopy', tints: coniferTints },
+};
+
+function selectTreeSpecies(p, hVal) {
+  if (p.source === 'street') return p.species;
+  const roll = (hVal % 1000) / 1000;
+  if (p.type === 'cypress') return roll < 0.56 ? 'cypress' : 'pine';
+  const districtId = p.district ?? districtAt(p.x, p.z).id;
+  const dist = palettes[districtId];
+  const palmCut = dist?.palmRate ?? 0.24;
+  const mapleCut = palmCut + (dist?.mapleRate ?? 0.22);
+  if (roll < palmCut) return 'palm';
+  if (roll < mapleCut) return 'maple';
+  return (hVal >> 10) & 1 ? 'oakA' : 'oakB';
+}
+
+// Multi-species sculpted trees & shrubs with deterministic yaw, subtle organic lean,
+// and strict clearance bounds (yard trees scaled smaller near rear walls).
 export function treeParts(p) {
-  const s = p.size, yard = p.source !== 'pocket', tint = p.tint ?? greens[hash(p.id ?? `${p.x}:${p.z}`) % greens.length];
-  const parts = [], add = (x, y, z, w, h, d, color, shape, detail = false) =>
-    parts.push({ x: p.x + x * s, y: p.y + y * s, z: p.z + z * s, w: w * s, h: h * s, d: d * s, tint: color, shape, detail });
-  add(0, 2.5, 0, .24, 5, .24, 0x736653, 'trunk');
-  if (p.type === 'cypress') {
-    add(0, 5.0, 0, 1.05, 5.8, 1.05, tint, 'cone');
-    add(0, 7.0, 0, .72, 4.1, .72, tint, 'cone');
-  } else if (yard) {
-    add(0, 5.1, 0, 1.5, 1.9, 1.5, tint, 'crown');
-  } else {
-    add(0, 5.8, 0, 2.25, 2.45, 2.05, tint, 'crown');
-    add(-.85, 4.7, .28, 1.9, 1.65, 1.75, tint, 'crown');
-    add(.95, 4.95, -.35, 1.85, 1.8, 1.7, tint, 'crown');
+  const s = p.size, yard = p.source === 'yard', hVal = hash(p.id ?? `${p.x}:${p.z}`);
+  const species = selectTreeSpecies(p, hVal), spec = SPECIES_CONFIG[species];
+  const yaw = ((hVal >>> 8) & 0xfff) / 0x1000 * Math.PI * 2;
+  const pitch = (((hVal >>> 20) & 0x3f) / 63 - 0.5) * 0.055;
+  const roll = (((hVal >>> 26) & 0x3f) / 63 - 0.5) * 0.055;
+  const scale = yard ? s * .62 : s * 1.06;
+  const xzJitter = 0.94 + ((hVal >>> 4) & 15) / 15 * 0.14;
+  const yJitter = 0.94 + ((hVal >>> 16) & 15) / 15 * 0.16;
+  const sx = scale * xzJitter, sy = scale * yJitter, sz = scale * (2.02 - xzJitter);
+  const tint = p.source === 'street' ? (species === 'palm' ? 0xd3edac : 0xff9575)
+    : species.startsWith('oak') && p.tint ? p.tint : spec.tints[hVal % spec.tints.length];
+  const parts = [
+    { x: p.x, y: p.y, z: p.z, w: sx, h: sy, d: sz, yaw, pitch, roll, tint: 0x8d7b68, shape: spec.trunk, detail: false },
+    { x: p.x, y: p.y, z: p.z, w: sx, h: sy, d: sz, yaw, pitch, roll, tint, shape: spec.canopy, detail: false },
+  ];
+  if (yard) parts.push({ x: p.x, y: p.y + .07, z: p.z, w: 3.4, h: .7, d: 3.4, yaw: p.yaw ?? 0, pitch: 0, roll: 0, tint: 0x667d7d, shape: 'box', detail: true });
+  if (p.source === 'street') {
+    for (const [width, height, base, tint] of [[1.05, .44, -.08, 0x44454a], [1.12, .065, .36, 0xbb9366], [.94, .03, .425, 0x48392c]]) {
+      parts.push({ x: p.x, y: p.y + base + height / 2, z: p.z, w: width, h: height, d: width, yaw, tint, shape: 'circle', detail: true });
+    }
   }
-  if (yard) parts.push({ x: p.x, y: p.y + .22, z: p.z, w: 3.4, h: .4, d: 3.4, tint: 0x667d7d, shape: 'box', detail: true });
   return parts;
 }
 
 export function shrubParts(p) {
-  const s = p.size, parts = [], add = (x, y, z, w, h, d, tint, shape = 'crown', detail = false) =>
-    parts.push({ x: p.x + x * s, y: p.y + y * s, z: p.z + z * s, w: w * s, h: h * s, d: d * s, tint, shape, detail });
-  add(0, .5, 0, 1.1, .58, .85, p.tint);
-  add(.6, .48, -.25, .7, .56, .65, p.tint);
-  if (p.flowering) for (const [x, z] of [[-.42, .15], [.18, -.16], [.57, .2]]) add(x, 1, z, .14, .11, .14, 0xb998bd, 'crown', true);
-  // Small grass/reed tufts are near details; the main shrub survives at distance.
-  for (const side of [-1, 1]) add(side * .83, .38, .38, .15, .76, .15, 0x929b64, 'cone', true);
+  const s = p.size, hVal = hash(p.id ?? `${p.x}:${p.z}`);
+  const yaw = ((hVal >>> 6) & 0xfff) / 0x1000 * Math.PI * 2;
+  const parts = [], add = (x, y, z, w, h, d, tint, shape = 'shrubBush', detail = false, rYaw = yaw) =>
+    parts.push({ x: p.x + x * s, y: p.y + y * s, z: p.z + z * s, w: w * s, h: h * s, d: d * s, yaw: rYaw, pitch: 0, roll: 0, tint, shape, detail });
+  add(0, .52, 0, .95, .62, .92, p.tint);
+  add(.45, .44, -.2, .62, .52, .60, p.tint, 'shrubBush', false, yaw + 1.9);
+  if (p.flowering) for (const [x, z] of [[-.32, .15], [.16, -.16], [.44, .18]]) add(x, .86, z, .14, .11, .14, 0xd888aa, 'crown', true, 0);
   return parts;
 }
 
-export function treeCollider(p) {
-  return orientedBox(p.x, p.z, .48 * p.size, .48 * p.size, 0, p.y + 5 * p.size, p.y,
-    { id: p.id, kind: 'tree', walkable: false });
+// Apply the same YXZ transform as WorldStream. Keep the yaw in the collision
+// box and bound only the small pitch/roll of each section in its local frame.
+export function treeColliders(p) {
+  const [stem, , ...bed] = treeParts(p), { yaw, pitch, roll, w, h, d } = stem;
+  const tilt = new Matrix4().makeRotationFromEuler(new Euler(pitch, 0, roll, 'YXZ')).scale(new Vector3(w, h, d));
+  const bounds = new Box3(), center = new Vector3(), size = new Vector3(), c = Math.cos(yaw), s = Math.sin(yaw);
+  const solids = TRUNK_BOUNDS[stem.shape].map(([x0, x1, y0, y1, z0, z1], i) => {
+    bounds.min.set(x0, y0, z0);
+    bounds.max.set(x1, y1, z1);
+    bounds.applyMatrix4(tilt);
+    bounds.getCenter(center);
+    bounds.getSize(size);
+    return orientedBox(p.x + c * center.x + s * center.z, p.z - s * center.x + c * center.z,
+      size.x, size.z, yaw, p.y + bounds.max.y, p.y + bounds.min.y,
+      { id: i ? `${p.id}:stem:${i}` : p.id, kind: 'tree', walkable: false });
+  });
+  // Only the base is as wide as the planter. Leaves and twigs stay permeable.
+  if (bed.length) {
+    const width = Math.max(...bed.map(b => b.w)), bottom = Math.min(...bed.map(b => b.y - b.h / 2));
+    const top = Math.max(...bed.map(b => b.y + b.h / 2));
+    solids.push(orientedPrism(p.x, p.z, width, width, bed[0].yaw, top, bottom,
+      bed[0].shape === 'circle' ? 'circle' : 'rectangle', { id: `${p.id}:bed`, kind: 'tree-bed' }));
+  }
+  return solids;
 }
 
 /** A rear-yard planting spot: a tree, with a shrub either side of it along the wall. */
 export function yardPlanting({ x, z }, yaw, id, variation) {
-  const tree = { x, z, id, y: terrainHeight(x, z), size: .8 + variation * .4, type: variation < .52 ? 'cypress' : 'broadleaf', source: 'yard' };
+  const tree = { x, z, id, yaw, y: terrainHeight(x, z), size: .8 + variation * .4, type: variation < .52 ? 'cypress' : 'broadleaf', source: 'yard' };
   const shrubs = [-1, 1].map((side, i) => {
     const sx = x + Math.cos(yaw) * side * 2.4, sz = z - Math.sin(yaw) * side * 2.4;
     return { id: `${id}:shrub:${i}`, x: sx, z: sz, y: terrainHeight(sx, sz), size: .6 + variation * .3, tint: greens[(hash(id) + i) % greens.length], flowering: variation > .8 };

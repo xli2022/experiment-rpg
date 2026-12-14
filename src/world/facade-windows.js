@@ -8,7 +8,16 @@ import { FOOTPRINT_VERTICES, polygonFaces } from './building-footprints.js';
 export const FACADE_BAY = 2.7, FACADE_STOREY = 3.6, FACADE_PIXELS = 60;
 // Each style's pane in its 60 × 60 px bay: [x0, x1) × [y0, y1), y up from the
 // storey's base. building-materials.js paints its atlas from this table.
-export const FACADE_PANES = Object.freeze([[4, 60, 16, 60], [20, 42, 12, 51], [15, 44, 15, 48], [3, 58, 19, 46], [8, 54, 7, 51], [21, 42, 18, 46]]);
+export const FACADE_PANES = Object.freeze([
+  [4, 60, 16, 60],
+  [20, 42, 12, 51],
+  [15, 44, 15, 48],
+  [3, 58, 19, 46],
+  [8, 54, 7, 51],
+  [21, 42, 18, 46],
+  [6, 54, 8, 56],
+  [14, 46, 14, 48],
+]);
 
 /** A style's pane within its bay, in metres: [left, right, sill, head]. */
 export function paneMetres(style) {

@@ -7,9 +7,10 @@ import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
 import { buildingVolumes } from '../src/world/building-design.js';
 import { buildingBoxGeometry, buildingPrismGeometry } from '../src/world/building-geometry.js';
 import { createFacadeMaterial, facadeUV } from '../src/world/building-materials.js';
-import { FACADE_PANES, FACADE_BAY, FACADE_STOREY, facadeWalls, wallPanes, wallPoint, paneAt, createBrokenWindows } from '../src/world/facade-windows.js';
+import { FACADE_PANES, FACADE_BAY, FACADE_STOREY, FACADE_PIXELS, facadeWalls, wallPanes, wallPoint, paneAt, createBrokenWindows } from '../src/world/facade-windows.js';
 import { createWindowBreakage } from '../src/world/broken-windows.js';
-import { interiorPlan, levelY, INTERIOR } from '../src/world/interior-plan.js';
+import { createWindowOpenings, floorOpenings } from '../src/world/window-openings.js';
+import { interiorPlan, floorPlan, levelY, INTERIOR } from '../src/world/interior-plan.js';
 import { interiorHull, toWorld } from '../src/world/interior-physics.js';
 import { buildFloor } from '../src/world/interiors.js';
 import { boxCoordinates } from '../src/core/physics.js';
@@ -30,9 +31,11 @@ test('the facade atlas lights exactly the panes in the shared table', () => {
   const material = createFacadeMaterial(), image = material.emissiveMap.image;
   for (const [style, [x0, x1, y0, y1]] of FACADE_PANES.entries()) {
     const [u, v, w, h] = facadeUV(style, 'lit');
+    const bayPx = Math.round(h * image.height / 4), scale = bayPx / FACADE_PIXELS;
     for (let py = 0; py < 60; py++) for (let px = 0; px < 60; px++) {
-      // The first bay of the style's lit tile, inside its gutter.
-      const x = Math.round(u * image.width) + px, y = Math.round(v * image.height) + py, lit = image.data[(y * image.width + x) * 4] > 0;
+      // Sample the center of each scaled pixel inside the first bay of the style's lit tile.
+      const sx = Math.round((px + 0.5) * scale - 0.5), sy = Math.round((py + 0.5) * scale - 0.5);
+      const x = Math.round(u * image.width) + sx, y = Math.round(v * image.height) + sy, lit = image.data[(y * image.width + x) * 4] > 0;
       assert.equal(lit, px >= x0 && px < x1 && py >= y0 && py < y1, `style ${style} pixel ${px},${py}`);
     }
     assert.ok(w > 0 && h > 0);
@@ -50,6 +53,9 @@ test('facade walls count their bays from the corner where the rendered texture s
     for (let i = 0; i < position.count; i++) {
       if (Math.abs(normal.getY(i)) > .5) continue;
       const local = { x: volume.x + position.getX(i) * volume.w, z: volume.z + position.getZ(i) * volume.d };
+      const edge = geometry.attributes.wallEdge, a = walls[edge.getX(i)], t = edge.getY(i);
+      const outer = wallPoint(a, (shape === 'rectangle' ? 1 - t : t) * a.length);
+      assert.ok(Math.hypot(outer.x - local.x, outer.z - local.z) < 1e-5, 'the shader addresses the same directed edge as the floor');
       const frontage = span.getX(i) * volume.w + span.getY(i) * volume.d, u = uv.getX(i) * frontage, v = uv.getY(i) * volume.h;
       // The vertex belongs to the wall it lies on whose span covers it at this u.
       const matches = walls.filter(w => Math.abs((local.x - w.start.x) * w.normal.x + (local.z - w.start.z) * w.normal.z) < 1e-6).map(w => {
@@ -88,7 +94,7 @@ test('rooms open the panes the facade paints, at the same places and heights', (
 test('a window breaks once, from outside or in, opens through the hull and loses its glass', () => {
   for (const shape of ['rectangle', 'circle']) {
     const p = facadeBuilding(shape), interior = interiorPlan(p), scene = new THREE.Scene();
-    const windows = createWindowBreakage(scene, metro);
+    const openings = createWindowOpenings(), windows = createWindowBreakage(scene, metro, { openings });
     const wall = facadeWalls(p).find(w => w.volume === 0 && wallPanes(w, 1).length), pane = wallPanes(wall, 1)[0];
     const s = (pane.s0 + pane.s1) / 2, y = wall.bottom + (pane.v0 + pane.v1) / 2;
     const outside = { ...world(p, wallPoint(wall, s)), y }, inside = { ...world(p, wallPoint(wall, s, -INTERIOR.hull)), y };
@@ -108,6 +114,13 @@ test('a window breaks once, from outside or in, opens through the hull and loses
     assert.ok(shattered.glass.position.length < intact.glass.position.length && shattered.shattered.position.length > 0, 'glass gives way to shards');
     windows.update({ x: outside.x, z: outside.z });
     assert.equal(windows.mesh.count, windows.of(p.id).get(pane.key).pieces.length, 'each piece is drawn on the facade');
+    openings.update([{ plan: interior, floor: shattered.floor }]);
+    windows.update(outside);
+    assert.equal(windows.mesh.count, 0, 'the real opening and shards replace the distant overlay even at a stationary camera');
+    openings.update([]);
+    windows.update(outside);
+    assert.ok(windows.mesh.count > 0, 'the overlay returns when the floor streams out');
+    openings.dispose();
     windows.update({ x: outside.x + 1000, z: outside.z });
     assert.equal(windows.mesh.count, 0, 'far away, none are drawn');
     windows.dispose();
@@ -122,4 +135,51 @@ test('the session keeps a bounded set of broken windows and versions each buildi
   assert.ok(!broken.has(p.id, panes[0].key) && broken.has(p.id, panes[4].key));
   assert.equal(broken.version(p.id), 7, 'every change bumps the building');
   assert.equal(broken.add(p, 'not:a:real:pane'), false);
+});
+
+test('only standing floors expose their exact window and doorway spans on each outer wall', () => {
+  const shapes = new Set();
+  for (const p of sample) {
+    const plan = interiorPlan(p);
+    if (!plan) continue;
+    shapes.add(plan.footprint);
+    const floor = floorPlan(plan, plan.industrial ? 0 : Math.min(1, plan.levels-1));
+    const faces = floorOpenings(plan, floor), openings = createWindowOpenings();
+    const material = new THREE.MeshBasicMaterial(), shader = { ...THREE.ShaderLib.basic, uniforms: {} };
+    openings.patch(material);
+    material.onBeforeCompile(shader);
+    const { openingBounds, residentFloors } = shader.uniforms;
+    assert.ok(residentFloors.value.every(r => r.w === 0));
+    openings.update([{ plan, floor }]);
+    const revision = openings.revision;
+    openings.update([{ plan, floor }]);
+    assert.equal(openings.revision, revision, 'steady frames reuse the bounds texture');
+    assert.deepEqual(residentFloors.value[0].toArray(), [plan.origin.x,plan.origin.z,floor.y,floor.ceiling]);
+    const pixel = n => Array.from(openingBounds.value.image.data.slice(n*4, n*4+4));
+    let count = 0;
+    for (const [i, list] of faces.entries()) {
+      const [from, to] = pixel(i);
+      assert.equal(to-from, list.length);
+      for (let j=0; j<list.length; j++) {
+        const [lo,hi,bottom,top] = pixel(from+j);
+        assert.ok(lo >= 0 && hi <= 1 && lo < hi);
+        if (j) assert.ok(pixel(from+j-1)[1] <= lo + 1e-5);
+        const a = plan.outline[i], b = plan.outline[(i+1)%faces.length], f = plan.innerFaces[i];
+        const x = a.x + (b.x-a.x)*(lo+hi)/2 - f.nx*INTERIOR.hull;
+        const z = a.z + (b.z-a.z)*(lo+hi)/2 - f.nz*INTERIOR.hull;
+        const match = floor.template.perimeter.some(seg => seg.face === i && seg.openings.some(o => {
+          const mid = (o.from + o.to)/2;
+          return Math.hypot(x-seg.a.x+f.nz*mid,z-seg.a.z-f.nx*mid) < .0001 &&
+            Math.abs(bottom - floor.y - o.bottom) < .0001 && Math.abs(top - floor.y - o.top) < .0001;
+        }));
+        assert.ok(match, p.id);
+        count++;
+      }
+    }
+    assert.equal(count, floor.template.perimeter.reduce((sum,s) => sum + s.openings.length, 0));
+    openings.update([]);
+    assert.ok(residentFloors.value.every(r => r.w === 0));
+    openings.dispose(); material.dispose();
+  }
+  assert.equal(shapes.size,3);
 });

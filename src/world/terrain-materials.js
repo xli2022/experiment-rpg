@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // Eight metres repeats cleanly across chunks, paths and differently sized beds.
 // Diffuse variation supplies detail without high-frequency specular/bump flashes.
 export const TERRAIN_TILE_METRES = 8;
-export const TERRAIN_TEXTURE_SIZE = 128;
+export const TERRAIN_TEXTURE_SIZE = 256;
 
 const fract = value => value - Math.floor(value);
 function noise(x, y, seed) {
@@ -28,20 +28,19 @@ export function createTerrainTexture(kind, anisotropy = 4) {
     const fine = smoothNoise(x / size, y / size, 32, 17) - .5;
     let value;
     if (kind === 'paving') {
-      // Staggered one-metre paving slabs with subdued, six-centimetre joints.
-      const row = Math.floor(y / 16), stagger = row % 2 * 8;
-      const slab = noise(Math.floor((x + stagger) / 16) % 8, row, 5) - .5;
-      const joint = y % 16 === 0 || (x + stagger) % 16 === 0;
-      value = (joint ? 181 : 231) + slab * 13 + grain * 7 + broad * 4;
+      // Long staggered pavers, eased edges, and individually weathered faces.
+      const row = Math.floor(y / 16), u = (x + row % 2 * 16) % size;
+      const slab = noise(Math.floor(u / 32), row, 5) - .5;
+      const edge = Math.min(y % 16, u % 32);
+      value = Math.max(160, (edge === 0 ? 177 : edge === 1 ? 236 : 218)
+        + slab * 26 + grain * 22 + broad * 18 + fine * 21);
     } else if (kind === 'grass') {
       value = 215 + broad * 38 + fine * 21 + grain * 9;
     } else {
       value = 213 + broad * 23 + fine * 18 + grain * 22;
     }
     const index = (y * size + x) * 4;
-    data[index] = Math.round(value);
-    data[index + 1] = Math.round(value);
-    data[index + 2] = Math.round(value);
+    data[index] = data[index + 1] = data[index + 2] = Math.min(255, Math.round(value));
     data[index + 3] = 255;
   }
   const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
@@ -64,19 +63,44 @@ export function createTerrainMaterials({ anisotropy = 4, vertexColors = false } 
     });
     material.name = `terrain-${kind}`;
     material.userData.terrainSurface = kind;
+    const wetness = { value: 0 };
+    if (kind === 'paving') material.userData.wetnessUniform = wetness;
     material.onBeforeCompile = shader => {
-      // Box UVs otherwise stretch one slab across an entire instanced plaza.
-      // World coordinates also prevent a texture seam when chunks stream in.
+      // Project onto the dominant plane so the sides of raised footways
+      // have actual joints instead of vertical streaks.
       shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
         vec4 terrainWorld = vec4(transformed, 1.0);
+        vec3 terrainNormal = objectNormal;
         #ifdef USE_INSTANCING
           terrainWorld = instanceMatrix * terrainWorld;
+          terrainNormal = mat3(instanceMatrix) * terrainNormal;
         #endif
         terrainWorld = modelMatrix * terrainWorld;
-        vMapUv = terrainWorld.xz / ${TERRAIN_TILE_METRES.toFixed(1)};
+        vec3 axis = abs(normalize(mat3(modelMatrix) * terrainNormal));
+        vMapUv = axis.y > .6 ? terrainWorld.xz / ${TERRAIN_TILE_METRES.toFixed(1)}
+          : (axis.x > axis.z ? terrainWorld.zy : terrainWorld.xy) / ${TERRAIN_TILE_METRES.toFixed(1)};
         #include <project_vertex>`);
+      if (kind !== 'paving' || !shader.fragmentShader) return;
+      shader.uniforms.uPavingWetness = wetness;
+      shader.fragmentShader = 'uniform float uPavingWetness;\n' + shader.fragmentShader
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          // Sample the pavers at a different scale for aggregate and damp
+          // patches. Tile-local grout lines remain matte even in the rain.
+          float textureValue = sampledDiffuseColor.r;
+          float grains = texture2D(map, vMapUv * 5.31).r;
+          float patches = texture2D(map, vMapUv * .29 + .13).r;
+          float seal = smoothstep(.33, .64, textureValue) * smoothstep(.39, .75, patches);
+          float damp = seal * uPavingWetness;
+          diffuseColor.rgb *= (.7 + grains * .42) * (1.0 - .52 * damp);`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          roughnessFactor = clamp(.79 - .28 * seal - damp * .49 + (grains - .65) * .36, .1, .9);`)
+        .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+          #ifndef TONE_MAPPING
+            float fresnel = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0);
+            gl_FragColor.a = 1.0 - damp * (.29 + .63 * fresnel);
+          #endif`);
     };
-    material.customProgramCacheKey = () => 'terrain-world-metres-v1';
+    material.customProgramCacheKey = () => 'terrain-world-metres-v2-' + kind;
     return [kind, material];
   }));
 }

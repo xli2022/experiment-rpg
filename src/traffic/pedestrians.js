@@ -7,6 +7,7 @@ import { walkState } from './signals.js';
 import { requestResidentAction, stepResidentAction, residentActionContext } from './resident-actions.js';
 import { RESIDENT_SIT } from '../core/resident-behaviors.js';
 import { angleDelta, circleHitsBox, clamp, overlapsHeight, seededRandom } from '../core/physics.js';
+import { vehicleDimensions } from '../core/vehicle-dimensions.js';
 
 // Walkers on the sidewalk graph: they follow sidewalks around corners, wait
 // at the kerb for the walk signal or a gap in traffic, keep right, pass
@@ -144,7 +145,8 @@ export function createPedestrians({ scene, network, plan, spatial = null, assets
       if (Math.abs(car.y - a.y) > 3) continue;
       const t = clamp(((car.x - a.x) * dx + (car.z - a.z) * dz) / l2, 0, 1);
       if (car.speed > 1.5 && Math.hypot(car.x - a.x - dx * t, car.z - a.z - dz * t) < 7) return false;
-      const fx = -Math.sin(car.yaw), fz = -Math.cos(car.yaw), half = (car.half ?? 2.4) + .4, width = 1.1 * (car.body?.scale?.[0] ?? 1.05) + .4;
+      const { halfLength, halfWidth } = vehicleDimensions(car);
+      const fx = -Math.sin(car.yaw), fz = -Math.cos(car.yaw), half = halfLength + .4, width = halfWidth + .4;
       for (let k = 0; k <= steps; k++) {
         const px = a.x + dx * k / steps - car.x, pz = a.z + dz * k / steps - car.z;
         if (Math.abs(px * fx + pz * fz) < half && Math.abs(-px * fz + pz * fx) < width) return false;
@@ -180,19 +182,22 @@ export function createPedestrians({ scene, network, plan, spatial = null, assets
     person.avatar.setGait?.(person.gait); person.jog = false;
   }
   const occupied = (p, gap) => walkers().some(o => Math.abs(o.y - p.y) < 3 && dist(o, p) < gap);
-  function candidate(focus, radius) {
+  function candidate(focus, radius, foreground) {
     for (let attempt = 0; attempt < 40 && nearby.length; attempt++) {
-      const edge = nearby[Math.floor(random() * nearby.length)], L = edge.path.length, s = random() * L, forward = random() < .5;
+      const prefer = foreground?.length && attempt < 22;
+      const choices = prefer ? foreground : nearby;
+      const edge = choices[Math.floor(random() * choices.length)], L = edge.path.length, s = random() * L, forward = random() < .5;
       const p = sample(edge, forward, s), d = dist(p, focus);
       if (d < (first ? 4 : 10) || d > radius + 10 || Math.abs(p.y - (focus.y ?? 0)) > 3 && nearby.some(e => e.sameFloor)) continue;
+      if (prefer && (!inView(p) || d < 7 || d > 38)) continue;
       if (!first && inView(p) && d < radius + SHOW_MARGIN) continue;
       if (occupied(p, spacing)) continue;
       return { edge, forward, s, p };
     }
     return null;
   }
-  function spawn(focus, radius, free, room) {
-    const spot = candidate(focus, radius);
+  function spawn(focus, radius, free, room, foreground) {
+    const spot = candidate(focus, radius, foreground);
     if (!spot) return 0;
     const lead = free.shift(), roll = random();
     // Small groups chatting on a wide stretch of sidewalk.
@@ -403,9 +408,13 @@ export function createPedestrians({ scene, network, plan, spatial = null, assets
         const free = [];
         for (let i = 0; i < people.length; i++) { const p = people[(cursor + i) % people.length]; if (!p.mode) free.push(p); }
         cursor = (cursor + 1) % people.length;
+        // On a cut, distribute a few of the existing walkers along the
+        // street in view before filling the rest of the district as usual.
+        const foreground = first && camera ? nearby.filter(edge => edge.kind === 'sidewalk' &&
+          edge.sameFloor && projectOnPath(edge.path, player).distance < 16) : null;
         let budget = first ? people.length : 2, misses = 0;
         while (count < target && budget > 0 && free.length && misses < 3) {
-          const added = spawn(player, reach, free, target - count);
+          const added = spawn(player, reach, free, target - count, count < target * .25 ? foreground : null);
           if (!added) { misses++; continue; }
           count += added; budget -= added;
         }

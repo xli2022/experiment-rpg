@@ -6,6 +6,7 @@ import { CITY_SCALE, authoredToWorld, atEastpoint } from '../src/world/world-sca
 import { WORLD_LIMIT } from '../src/world/world-config.js';
 import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
 import { VerticalMetropolis } from '../src/world/vertical-city.js';
+import { SpatialGrid } from '../src/core/spatial-grid.js';
 import { rayBoxDistance } from '../src/core/physics.js';
 
 const source = authored.createMasterPlan(), plan = runtime.createMasterPlan();
@@ -14,7 +15,6 @@ const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} differs from ${b
 test('the compact map preserves every authored road, ordered sample and grade', () => {
   assert.equal(CITY_SCALE, .5);
   assert.equal(WORLD_LIMIT, 2750);
-  assert.equal(runtime.MASTER_WORLD_LIMIT, WORLD_LIMIT);
   assert.equal(source.roads.length, 661, 'retain the complete authored infill graph');
   assert.equal(plan.roadIndex.size, 22988, 'retain all sampled street segments');
   assert.deepEqual(plan.roads.map(r => r.id), source.roads.map(r => r.id));
@@ -40,10 +40,18 @@ test('the compact map preserves every authored road, ordered sample and grade', 
 // A road pair is connected where centerlines cross at matching elevations or
 // an endpoint meets the other centerline. Width changes cannot fake these joins.
 function connections(city, scale) {
+  // Index just the centerlines so this comparison is independent of the
+  // runtime lane widths, shoulder geometry and collision query implementation.
+  const segments = new SpatialGrid([], 96 * scale);
+  for (const road of city.roads) for (let i = 1; i < road.points.length; i++) {
+    const a = road.points[i - 1], b = road.points[i], pad = .001 * scale;
+    segments.add({ road, a, b, minX: Math.min(a.x, b.x) - pad, maxX: Math.max(a.x, b.x) + pad,
+      minZ: Math.min(a.z, b.z) - pad, maxZ: Math.max(a.z, b.z) + pad });
+  }
   const joins = new Set();
   for (const road of city.roads) for (let i = 1; i < road.points.length; i++) {
     const a = road.points[i - 1], b = road.points[i], dx = b.x - a.x, dz = b.z - a.z;
-    for (const s of city.roadIndex.query(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z))) {
+    for (const s of segments.query(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z))) {
       if (road.id >= s.road.id) continue;
       const key = `${road.id}/${s.road.id}`;
       if (joins.has(key)) continue;

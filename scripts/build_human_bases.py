@@ -8,10 +8,8 @@ its own authored CC0 garment topology and textures, distinct from the existing
 citizen jacket. The shared 49-bone rig and native 16-clip retargeting are retained.
 """
 import ast
-import json
 import math
 import re
-import struct
 import sys
 from pathlib import Path
 
@@ -25,8 +23,9 @@ AUTHORING = ROOT / 'assets' / 'characters' / 'human-bases'
 OUTPUT_BASES.mkdir(parents=True, exist_ok=True)
 AUTHORING.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT / 'scripts'))
-from retarget_animations import authored_motion, CLIPS
+from retarget_animations import authored_motion, motion_speeds, CLIPS
 from visitor_surfaces import image
+from skinned_glb import finish_skin
 
 LEGACY = (ROOT / 'scripts' / 'build_characters.py').read_text()
 FOUNDATION = LEGACY[:LEGACY.index("skin = material(")]
@@ -218,25 +217,12 @@ def build(slug):
         export_apply=False,export_yup=True,export_materials='EXPORT',export_cameras=False,export_lights=False,
         export_texcoords=True,export_normals=True,export_animations=True,export_animation_mode='ACTIONS',
         export_frame_range=False,export_skins=True,export_def_bones=True)
-    data=destination.read_bytes();length=struct.unpack_from('<I',data,12)[0];doc=json.loads(data[20:20+length])
     height=max(v.co.z for v in hero.data.vertices)-min(v.co.z for v in hero.data.vertices)
-    doc['extras']={'baseModel':slug,'height':round(height,6),'motionSpeeds':{'Walk':.975*motion_scale,'WalkFormal':.975*motion_scale,'Jog':(5/.9333333333333333)*motion_scale,'Run':8.25*motion_scale}}
-    for mat in doc['materials']:
-        source=bpy.data.materials.get(mat['name'])
-        if source:mat.setdefault('pbrMetallicRoughness',{})['baseColorFactor']=list(source.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value)
-        if mat['name']=='Hair':mat['alphaMode']='MASK';mat['alphaCutoff']=.38
-    encoded=json.dumps(doc,separators=(',',':')).encode();encoded+=b' '*(-len(encoded)%4);remainder=data[20+length:]
-    destination.write_bytes(struct.pack('<III',0x46546c67,2,20+len(encoded)+len(remainder))+struct.pack('<II',len(encoded),0x4e4f534a)+encoded+remainder)
-    height=max(v.co.z for v in hero.data.vertices)-min(v.co.z for v in hero.data.vertices)
-    metadata={'id':slug,'height':round(height,6),'referenceHeight':1.9331,'bones':len(rig.data.bones),'clips':list(CLIPS),
-        'triangles':sum(len(p.vertices)-2 for p in hero.data.polygons),'vertices':len(hero.data.vertices),
-        'geometry':{'flight':'Female anatomy with authored short-sleeve tee and jeans','utility':'Broad male anatomy with authored workwear and safety boots','tailored':'Fuller female anatomy with authored elegant blouse and skirt'}[slug],
-        'bodySource':'MakeHuman CC0 base.obj + female-face.target' if slug in {'flight','tailored'} else 'MakeHuman CC0 base.obj + male.target + male-face.target',
-        'garmentSource':garment_source+' (MakeHuman CC0 authored garment, original UV and texture maps)',
-        'animation_source':'Quaternius Universal Animation Library Standard v3','motion_scale':motion_scale,
-        'motion_speeds':{'Walk':.975*motion_scale,'WalkFormal':.975*motion_scale,'Jog':(5/.9333333333333333)*motion_scale,'Run':8.25*motion_scale},
-        'images':len(doc.get('images',[])),'bytes':destination.stat().st_size}
-    (OUTPUT_BASES/f'{slug}.json').write_text(json.dumps(metadata,indent=2)+'\n')
+    speeds = motion_speeds(motion_scale)
+    colors = {mat.name: list(mat.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value)
+              for mat in hero.data.materials if mat and mat.use_nodes and 'Principled BSDF' in mat.node_tree.nodes}
+    doc, triangles = finish_skin(destination, colors=colors, extras={
+        'baseModel': slug, 'height': round(height, 6), 'motionSpeeds': speeds})
     # Match the GLB's color factors in the editable Blender material previews.
     for mat in bpy.data.materials:
         if not mat.use_nodes:continue
@@ -255,7 +241,7 @@ def build(slug):
     assert len(doc['skins'][0]['joints']) == 49
     assert all('TEXCOORD_0' in primitive['attributes'] for mesh in doc['meshes'] for primitive in mesh['primitives'])
     assert all('baseColorTexture' in mat.get('pbrMetallicRoughness',{}) and 'normalTexture' in mat for mat in doc['materials'])
-    print('HUMAN_BASE_EXPORTED',slug,json.dumps(metadata),flush=True)
+    print('HUMAN_BASE_EXPORTED', slug, garment_source, triangles, 'triangles', flush=True)
 
 
 requested=set(sys.argv[sys.argv.index('--')+1:]) if '--' in sys.argv else set()

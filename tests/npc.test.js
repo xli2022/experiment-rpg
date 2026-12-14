@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { readModel } from './helpers/model.js';
 import { createNPC, shapePoint } from '../src/actors/npc-appearance.js';
 import { NPC_PROFILES, CROWD_PROFILES, VOICE_PROFILES, HUMAN_BASE_MODELS } from '../src/actors/npc-profiles.js';
 import { npcSurfaceTextures } from '../src/actors/npc-surfaces.js';
@@ -12,22 +11,9 @@ import { Campaign } from '../src/modes/story/campaign.js';
 import { checkResidentPoses } from './helpers/resident-poses.js';
 import { dialogueFor, acceptanceReply, offerScene, replyScene } from '../src/modes/story/dialogue.js';
 
-// Load the actual exported mesh, skin and animations with the actual GLTF
-// loader. Omit only embedded images, which require a browser image decoder.
-async function citizenAsset(name = 'citizen') {
-  const file = readFileSync(new URL(`../public/models/${name}.glb`, import.meta.url));
-  const jsonLength = file.readUInt32LE(12), doc = JSON.parse(file.subarray(20,20+jsonLength));
-  delete doc.images; delete doc.textures; delete doc.samplers;
-  doc.materials = doc.materials.map(m => ({name:m.name,pbrMetallicRoughness:{baseColorFactor:[1,1,1,1],metallicFactor:0,roughnessFactor:.8}}));
-  const json = Buffer.from(JSON.stringify(doc)), padded = Math.ceil(json.length/4)*4, binary = file.subarray(20+jsonLength);
-  const glb = Buffer.alloc(20+padded+binary.length,32);
-  glb.writeUInt32LE(0x46546c67,0); glb.writeUInt32LE(2,4); glb.writeUInt32LE(glb.length,8);
-  glb.writeUInt32LE(padded,12); glb.writeUInt32LE(0x4e4f534a,16); json.copy(glb,20); binary.copy(glb,20+padded);
-  return new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset,glb.byteOffset+glb.byteLength),'');
-}
-const asset = await citizenAsset();
+const { asset } = await readModel('vex.glb');
 asset.userData.baseModel = 'citizen';
-const nativeAssets = Object.fromEntries(await Promise.all(HUMAN_BASE_MODELS.map(async base => [base.id, await citizenAsset(`humans/${base.id}`)])));
+const nativeAssets = Object.fromEntries(await Promise.all(HUMAN_BASE_MODELS.map(async base => [base.id, (await readModel(base.file)).asset])));
 const baseFor = profile => profile.baseModel === 'citizen' ? asset : nativeAssets[profile.baseModel];
 const meshes = root => {const m=[];root.traverse(o=>{if(o.isMesh)m.push(o);});return m;};
 

@@ -3,49 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { readModel } from './helpers/model.js';
 import { createVisitor, VISITOR_PROFILES } from '../src/actors/npc-visitors.js';
 import { checkResidentPoses } from './helpers/resident-poses.js';
 
-// Retain the actual geometry, skin and animation data. Browser image decoding is
-// unavailable in Node, so remove only image references from the loader fixture.
-async function loadVisitor(id) {
-  const file = readFileSync(new URL(`../public/models/visitors/${id}.glb`, import.meta.url));
-  assert.equal(file.readUInt32LE(0), 0x46546c67, `${id}: binary glTF`);
-  assert.equal(file.readUInt32LE(4), 2, `${id}: glTF 2`);
-  assert.equal(file.readUInt32LE(8), file.length, `${id}: complete file`);
-  const jsonLength = file.readUInt32LE(12);
-  const document = JSON.parse(file.subarray(20, 20 + jsonLength));
-  for (const buffer of document.buffers ?? []) {
-    assert.ok(!buffer.uri || buffer.uri.startsWith('data:'), `${id}: no external buffer`);
-  }
-  for (const image of document.images ?? []) {
-    assert.ok(image.bufferView !== undefined || image.uri?.startsWith('data:'), `${id}: embedded image`);
-  }
-  const fixture = structuredClone(document);
-  delete fixture.images; delete fixture.textures; delete fixture.samplers;
-  for (const material of fixture.materials ?? []) {
-    delete material.normalTexture; delete material.occlusionTexture; delete material.emissiveTexture;
-    if (material.pbrMetallicRoughness) {
-      delete material.pbrMetallicRoughness.baseColorTexture;
-      delete material.pbrMetallicRoughness.metallicRoughnessTexture;
-    }
-    // These exports use core glTF PBR. Removing material extensions also avoids
-    // any optional texture decoder while preserving all mesh/animation data.
-    delete material.extensions;
-  }
-  const json = Buffer.from(JSON.stringify(fixture));
-  const paddedLength = Math.ceil(json.length / 4) * 4;
-  const binary = file.subarray(20 + jsonLength);
-  const glb = Buffer.alloc(20 + paddedLength + binary.length, 32);
-  glb.writeUInt32LE(0x46546c67, 0); glb.writeUInt32LE(2, 4); glb.writeUInt32LE(glb.length, 8);
-  glb.writeUInt32LE(paddedLength, 12); glb.writeUInt32LE(0x4e4f534a, 16);
-  json.copy(glb, 20); binary.copy(glb, 20 + paddedLength);
-  const asset = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
-  return { asset, document };
-}
-
-const loaded = new Map(await Promise.all(VISITOR_PROFILES.map(async profile => [profile.id, await loadVisitor(profile.id)])));
+const loaded = new Map(await Promise.all(VISITOR_PROFILES.map(async profile => [profile.id, await readModel(`visitors/${profile.id}.glb`)])));
 
 test('every robot and alien can dance, sit down and get up using its native rig', () => {
   for (const profile of VISITOR_PROFILES) {

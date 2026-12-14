@@ -18,6 +18,13 @@ CLIPS = {
     'Hit': 'Hit_Chest', 'Driving': 'Driving_Loop',
 }
 
+
+def motion_speeds(scale):
+    """Metres per second from the matching root-motion clips at authored scale."""
+    return {'Walk': .975 * scale, 'WalkFormal': .975 * scale,
+            'Jog': (5 / (28 / 30)) * scale, 'Run': 8.25 * scale}
+
+
 def authored_motion(root, rig, objects):
     previous = set(bpy.data.objects)
     bpy.context.scene.render.fps = 30

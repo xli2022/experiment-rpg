@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { VerticalMetropolis } from '../src/world/vertical-city.js';
-import { createMasterPlan, terrainHeight } from '../src/world/master-plan.js';
+import { createMasterPlan, terrainHeight, districtAt, isWater } from '../src/world/master-plan.js';
 import { WORLD_LIMIT } from '../src/world/world-config.js';
 import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
-import { buildingVolumes, buildingEntrances } from '../src/world/building-design.js';
+import { buildingVolumes, buildingEntrances, buildingDetails } from '../src/world/building-design.js';
+import { INTERIOR } from '../src/world/interior-plan.js';
 import { footprintVertices } from '../src/core/geometry.js';
 import { createInfrastructureIndex, roadSlabDepth } from '../src/world/infrastructure-clearance.js';
 import { SpatialGrid } from '../src/core/spatial-grid.js';
-import { circleHitsBox } from '../src/core/physics.js';
-import { buildNetwork } from '../src/traffic/network.js';
+import { circleHitsBox, overlapsHeight, moveWithCollisions, supportHeight } from '../src/core/physics.js';
+import { networkFor } from '../src/traffic/network.js';
+import { signalColliders } from '../src/traffic/signals.js';
 
 // The whole city, generated once.
 const plan = createMasterPlan(), metro = new VerticalMetropolis(plan, LANDMARKS);
@@ -49,6 +51,13 @@ function shadow(o) {
   for (const p of [...sorted].reverse()) { while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), p) <= 0) upper.pop(); upper.push(p); }
   return { poly: lower.slice(0, -1).concat(upper.slice(0, -1)), minY: Math.min(...points.map(p => p.y)), maxY: Math.max(...points.map(p => p.y)) };
 }
+
+test('public sites and occupied lots belong to their mapped districts on dry land', () => {
+  for (const p of [...LANDMARKS, ...buildings]) {
+    assert.equal(districtAt(p.x, p.z).id, p.district, p.id);
+    assert.ok(!isWater(p.x, p.z), p.id);
+  }
+});
 
 test('no building overlaps another, a road, a deck, a pier, an embankment or street furniture', () => {
   const index = createInfrastructureIndex(plan, parts), clashes = [];
@@ -91,8 +100,108 @@ test('roadside lamps stand clear of every building and of the walk in front of e
   assert.deepEqual([...new Set(blocking)], []);
 });
 
+test('rooftop fixtures and balconies are solid and usable before streaming', () => {
+  const seen = new Set();
+  for (const block of blocks) {
+    const byId = new Map(block.colliders.map(b => [b.id, b]));
+    const near = new SpatialGrid(block.colliders, 16);
+    for (const p of block.buildings) {
+      const parts = buildingDetails(p);
+      const volumes = buildingVolumes(p), top = volumes.filter(v => v.cap).sort((a, b) => b.y + b.h / 2 - a.y - a.h / 2)[0];
+      const roof = top.y + top.h / 2 + .5;
+      const occupied = volumes.filter(v => v.y + v.h / 2 > roof + .01)
+        .map(v => footprintVertices('rectangle', v.w, v.d).map(q => toWorld(v, q.x, q.z)));
+      let count = 0;
+      for (const [i, part] of parts.entries()) {
+        if (part.shape === 'balconySlab') {
+          const slab = byId.get(`detail:${p.id}:${i}:0`);
+          assert.ok(slab && slab.kind === part.shape);
+          const standing = toWorld(slab, 0, -.05);
+          const obstruction = near.near(standing.x, standing.z, .45).find(c => !c.supportOnly &&
+            overlapsHeight(c, slab.maxY) && circleHitsBox(standing.x, standing.z, .43, c));
+          assert.ok(!obstruction, slab.id + ' blocked by ' + obstruction?.id);
+          continue;
+        }
+        if (!/^roof.*(Body|Frame)$/.test(part.shape)) continue;
+        const center = toWorld(p, part.x, part.z), id = `detail:${p.id}:${i}:0`, base = byId.get(id);
+        assert.equal(base?.kind, part.shape, id);
+        assert.equal(base.yaw, p.yaw + part.yaw);
+        assert.equal(part.detail, false);
+        if (part.shape !== 'roofBillboardFrame') assert.ok(Math.abs(base.minY - p.y - roof) < 1e-6, id);
+        assert.ok(Math.hypot(base.x - center.x, base.z - center.z) <= Math.max(part.w, part.d) * .5, id);
+        const outline = footprintVertices('rectangle', part.w, part.d).map(q => toWorld(part, q.x, q.z));
+        for (const other of occupied) assert.equal(overlap(outline, other), 0, id);
+        occupied.push(outline);
+        seen.add(part.shape); count++;
+      }
+      if (Math.min(top.w, top.d) >= 5.5) assert.ok(count, p.id);
+    }
+  }
+  assert.equal(seen.size, 7);
+});
+
+test('street fixtures clear every doorway and the step up onto each foundation', () => {
+  const index = new SpatialGrid(blocks.flatMap(b => b.colliders.filter(c => c.kind || c.step)), 16);
+  for (const p of buildings) for (const e of buildingEntrances(p)) {
+    const at = (t, u = 0) => toWorld(p, e.x + t * e.nx + u * e.nz, e.z + t * e.nz - u * e.nx);
+    const start = at(2), near = index.near(start.x, start.z, 3), floor = p.y + INTERIOR.floorOffset;
+    const player = { ...start, y: supportHeight(start.x, start.z, near, floor, terrainHeight(start.x, start.z)) };
+    const edge = Math.max(0, e.width / 2 - .44);
+    for (let i = 1; i <= 20; i++) {
+      const t = 2 - i / 10, next = at(t);
+      moveWithCollisions(player, next.x - player.x, next.z - player.z, .43, near);
+      assert.ok(Math.hypot(player.x - next.x, player.z - next.z) < .001, p.id + ':' + e.id);
+      player.y = supportHeight(player.x, player.z, near, player.y + .35, terrainHeight(player.x, player.z));
+      for (const u of [-edge, edge]) {
+        const q = at(t, u);
+        const blocked = near.find(b => !b.supportOnly && overlapsHeight(b, floor) && circleHitsBox(q.x, q.z, .43, b));
+        assert.ok(!blocked, p.id + ':' + e.id + ' blocked by ' + blocked?.id);
+      }
+    }
+    assert.ok(Math.abs(player.y - floor) < .001, p.id);
+  }
+});
+
+test('every solid street prop has a matching collision at its rendered elevation', () => {
+  const ids = new Set();
+  for (const block of blocks) {
+    const colliders = new Map(block.colliders.map(b => [b.id, b]));
+    for (const p of block.props) {
+      assert.ok(!ids.has(p.id), `duplicate prop ${p.id}`);
+      ids.add(p.id);
+      const base = colliders.get(p.id);
+      assert.equal(base?.kind, p.kind);
+      assert.deepEqual([base.x, base.minY, base.z, base.yaw], [p.x, p.y, p.z, p.yaw]);
+      if (p.kind === 'lamp') {
+        const pole = colliders.get(p.id + ':pole'), head = colliders.get(p.id + ':head');
+        assert.equal(base.maxY, pole.minY);
+        assert.ok(pole.maxY >= head.minY && head.maxY <= p.y + 8.6);
+        assert.ok(Math.abs(Math.hypot(head.x - p.x, head.z - p.z) - .46) < .001);
+      } else if (p.kind === 'bollard') {
+        assert.equal(base.walkable, false);
+        assert.deepEqual([base.w, base.d, base.maxY], [p.w, p.w, p.y + p.h]);
+      } else {
+        assert.equal(p.kind, 'cargo');
+        assert.equal(p, base);
+        const lot = block.buildings.find(b => p.id.startsWith(`cargo:${b.id}:`));
+        assert.ok(['factory', 'warehouse'].includes(lot?.type), p.id);
+      }
+    }
+  }
+  assert.ok([...ids].some(id => id.startsWith('bollard:')));
+});
+
 test('pedestrian paths keep clear of lamp posts, railings and other solids', () => {
-  const network = buildNetwork(plan), solidsNear = new SpatialGrid(blocks.flatMap(b => b.colliders).filter(c => !c.supportOnly && c.walkable === false));
+  const network = networkFor(plan), solidsNear = new SpatialGrid(blocks.flatMap(b => b.colliders).filter(c => !c.supportOnly));
+  for (const node of network.nodes) {
+    for (const box of signalColliders(node, plan)) solidsNear.add(box);
+    if (node.kind !== 'junction' || !node.signalized || !node.ground) continue;
+    assert.equal(node.poles.length, node.approaches.filter(a => a.arriving.length).length, node.id);
+    for (const pole of node.poles) {
+      const head = pole.heads[0];
+      assert.ok(head.y - head.height * .51 > pole.ground + 2.5);
+    }
+  }
   const brushes = new Map();
   for (const e of network.walk.edges) {
     const points = e.path.points;
@@ -101,7 +210,7 @@ test('pedestrian paths keep clear of lamp posts, railings and other solids', () 
       for (let k = 0; k <= n; k++) {
         const x = a.x + (b.x - a.x) * k / n, z = a.z + (b.z - a.z) * k / n, y = a.y + (b.y - a.y) * k / n;
         for (const c of solidsNear.near(x, z, .6)) {
-          if ((c.minY ?? -Infinity) > y + 1.6 || (c.maxY ?? Infinity) < y + .2 || !circleHitsBox(x, z, .3, c)) continue;
+          if ((c.minY ?? -Infinity) > y + 1.6 || (c.maxY ?? Infinity) < y + .2 || !circleHitsBox(x, z, .43, c)) continue;
           const kind = c.kind ?? 'solid';
           if (!brushes.has(kind)) brushes.set(kind, new Set());
           brushes.get(kind).add(e.id);
@@ -109,9 +218,7 @@ test('pedestrian paths keep clear of lamp posts, railings and other solids', () 
       }
     }
   }
-  // A few junction footways still pass a lamp at the kerb's very edge.
-  assert.ok((brushes.get('lamp')?.size ?? 0) < 40, `${brushes.get('lamp')?.size} footways brush a lamp`);
-  for (const [kind, edges] of brushes) if (kind !== 'lamp') assert.fail(`${edges.size} footways run through a ${kind}`);
+  for (const [kind, edges] of brushes) assert.fail(`${edges.size} footways run through a ${kind}`);
 });
 
 test('raised roads too low for piers stand on embankments, and too-low crossings end at them', () => {

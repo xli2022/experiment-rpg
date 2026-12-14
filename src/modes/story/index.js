@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Campaign, freshProgress, readSave, writeSave, WORLD_REVISION } from './campaign.js';
 import { WORLD_OBJECTS, ENCOUNTERS, QUESTS, districtAt, placeById } from './content.js';
 import { createWorldLife, COLORS, SYMBOLS } from './world-life.js';
 import { RPGUI } from './rpg-ui.js';
-import { createDrone } from './drones.js';
+import { createDrone, setDroneTemplate } from './drones.js';
 import { createStoryHud } from './hud.js';
 import { createNPCPortraits } from '../../actors/npc-appearance.js';
 import { damp, moveWithCollisions, rayObstructionDistance } from '../../core/physics.js';
@@ -39,11 +40,14 @@ export default {
   id: 'story',
   title: 'The Last Signal',
   tagline: 'STORY / SIX CHAPTERS',
-  description: 'A city forgot 8,412 people. Trace the blackout with Mara, Sable, Jun and Orrin, fight rogue drones and decide who controls Afterlight.',
+  description: 'The city forgot 8,412 people. Trace the blackout with Mara and decide who controls Afterlight.',
   accent: '#deff7a',
   saveSummary(storage) { const save = readSave(storage); return save.loaded ? chapterSummary(save.progress) : null; },
   async create(host, { fresh = false } = {}) {
     await import('./npc.css'); // Speaker portraits and people cards load with the mode.
+    const droneUrl = `${import.meta.env?.BASE_URL ?? '/'}models/props/drone.glb`;
+    const droneGltf = await new GLTFLoader().loadAsync(droneUrl).catch(() => null);
+    if (droneGltf) setDroneTemplate(droneGltf.scene);
     return createStory(host, fresh);
   },
 };
@@ -56,7 +60,7 @@ function createStory(host, fresh) {
   let savedRevision = -1, saveWarningShown = false;
   host.clock.time = campaign.data.elapsed;
 
-  const worldLife = createWorldLife(scene, assets.citizen, campaign, assets.humanBases);
+  const worldLife = createWorldLife(scene, assets.citizen, campaign, assets.humanBases, world.spatial);
   for (const avatar of Object.values(worldLife.avatars)) host.shadows.addDynamic(avatar.root);
   for (const object of worldLife.objects) host.shadows.addCasters(object.root);
   const portraits = createNPCPortraits(host.renderer, worldLife.avatars);
@@ -222,6 +226,7 @@ function createStory(host, fresh) {
     welcome() {
       if (fresh) return 'A NEW SIGNAL // Mara is waiting on the Upper Market. Your story starts here.';
       if (saved.loaded && saved.worldRevision !== WORLD_REVISION) return 'AFTERLIGHT REBUILT // Your story is preserved. The city has changed, so you have returned to your refuge.';
+      if (host.input.touch) return saved.warning ?? (saved.loaded ? 'Welcome back. Tap the journal to review your next move.' : 'Mara needs to talk. Meet her one level up at Upper Market.');
       return saved.warning ?? (saved.loaded ? 'WELCOME BACK // Your story continues. J for your field journal.' : 'MARA: Vex. Upper Market, one level up. We need to talk. // E to interact · J for your journal');
     },
     update(dt, { camera }) {

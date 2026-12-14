@@ -3,6 +3,8 @@ import { createCar } from './car-model.js';
 import { samplePath, curvatureAhead } from './network.js';
 import { signalState } from './signals.js';
 import { clamp, seededRandom } from '../core/physics.js';
+import { BODIES, TYRE_RADIUS, vehicleDimensions } from '../core/vehicle-dimensions.js';
+export { BODIES };
 
 // Car agents on the lane graph. Longitudinal control is the Intelligent Driver
 // Model against whatever is ahead on the planned path (cars, people, the
@@ -11,10 +13,9 @@ import { clamp, seededRandom } from '../core/physics.js';
 export const VEHICLE_PROFILES = { high: { count: 14, radius: 210 }, low: { count: 8, radius: 160 } };
 export const TAKEOVER_HITS = 3;
 export const IDM = { accel: 1.6, brake: 2.5, gap: 2.5, headway: 1.4, emergency: 8 };
-export const BODIES = [{ id: 'compact', scale: [.95, .96, .86] }, { id: 'sedan', scale: [1, 1, 1] }, { id: 'van', scale: [1.05, 1.18, 1.1] }];
-const PAINTS = [0x9aaea5, 0xbb7c73, 0x648a99, 0xc1ac7f, 0x7e819c, 0x657d71, 0x2c3a44, 0xd6d9d2, 0x8c3b3f, 0x3f6f5c];
+const PAINTS = [0x2258a8, 0xdbe2e8, 0xa62639, 0x252d36, 0xb85d38, 0x247a82, 0xb8a378, 0x26634d, 0x343f6b, 0x68798a];
 const TURN_WEIGHT = { straight: 6, right: 2.5, left: 1.5, uturn: .02 };
-const LATERAL = 2.6, COMFORT = 1.8, HALF_LENGTH = 2.34, HALF_WIDTH = 1.1, WHEELBASE = 2.91, STEP = 1.5, MAX_CARS = 16;
+const LATERAL = 2.6, COMFORT = 1.8, WHEELBASE = 2.91, STEP = 1.5, MAX_CARS = 16;
 
 /**
  * Braking for a fixed mark `d` metres ahead of the bumper (a stop line): the
@@ -54,8 +55,9 @@ function fleetMeshes(scene) {
     mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false; root.add(mesh); return mesh;
   };
   const brakes = lampMesh(new THREE.Color(3.4, .18, .25), MAX_CARS * 3), indicators = lampMesh(new THREE.Color(3, 1.25, .1), MAX_CARS * 4);
-  const BRAKE_LAMPS = [[-.56, .86, 2.35, .6, .075], [.56, .86, 2.35, .6, .075], [0, 1.245, 2.13, 1.1, .035]];
-  const INDICATORS = { left: [[-.86, .8, -2.35, .16, .07], [-.97, .86, 2.35, .14, .075]], right: [[.86, .8, -2.35, .16, .07], [.97, .86, 2.35, .14, .075]] };
+  const BRAKE_LAMPS = [[-.552, .816, 2.331, .711, .031], [.552, .816, 2.331, .711, .031], [0, 1.235, 2.149, 1.54, .022]];
+  const indicatorPair = side => [[side * .802, .788, -2.336, .16, .037], [side * .823, .863, 2.332, .162, .032]];
+  const INDICATORS = { left: indicatorPair(-1), right: indicatorPair(1) };
   const body = new THREE.Matrix4(), pose = new THREE.Matrix4(), local = new THREE.Matrix4(), turn = new THREE.Matrix4(), spin = new THREE.Matrix4(), shape = new THREE.Matrix4();
   const orientation = new THREE.Quaternion(), euler = new THREE.Euler(0, 0, 0, 'YXZ'), unit = new THREE.Vector3(1, 1, 1), position = new THREE.Vector3(), scale = new THREE.Vector3();
   const colors = PAINTS.map(c => new THREE.Color(c));
@@ -69,15 +71,15 @@ function fleetMeshes(scene) {
     sync(cars, time) {
       let brake = 0, indicator = 0;
       for (const [i, car] of cars.entries()) {
-        const s = car.body.scale;
+        const { scale: s, wheelScale } = car.body;
         body.compose(position.set(car.x, car.y + .04, car.z), orientation.setFromEuler(euler.set(car.pitch, car.yaw, car.roll, 'YXZ')), unit);
         shape.makeScale(...s);
         for (const piece of pieces) {
           if (piece.wheel) {
             const p = piece.wheel.position;
-            local.makeTranslation(p.x * s[0], p.y, p.z * s[2]);
+            local.makeTranslation(p.x * s[0], p.y + TYRE_RADIUS * (wheelScale - 1), p.z * s[2]);
             if (p.z < 0) local.multiply(turn.makeRotationY(car.steer));
-            local.multiply(spin.makeRotationX(car.spin));
+            local.multiply(spin.makeRotationX(car.spin)).scale(scale.setScalar(wheelScale));
           } else local.multiplyMatrices(shape, piece.local);
           piece.mesh.setMatrixAt(i, pose.multiplyMatrices(body, local));
           if (piece.painted) piece.mesh.setColorAt(i, colors[car.paint]);
@@ -110,7 +112,7 @@ function locate(car, d) {
 }
 const at = (car, d) => { const { piece, s } = locate(car, d); return samplePath(piece.path, s); };
 
-export function createVehicles({ scene, network, plan, random = seededRandom(49123) }) {
+export function createVehicles({ scene, random = seededRandom(49123) }) {
   const fleet = fleetMeshes(scene), cars = [], owned = [], occupants = new Map(), conflictCache = new Map();
   let nextId = 0;
 
@@ -132,7 +134,7 @@ export function createVehicles({ scene, network, plan, random = seededRandom(491
   }
   function spawn(lane, s, speed = 0) {
     const body = BODIES[Math.floor(random() * BODIES.length)];
-    const car = { id: nextId++, piece: lane, s, prev: null, route: [], speed, accel: 0, cruise: .86 + random() * .2, body, half: HALF_LENGTH * body.scale[2],
+    const car = { id: nextId++, piece: lane, s, prev: null, route: [], speed, accel: 0, cruise: .86 + random() * .2, body, half: vehicleDimensions({ body }).halfLength,
       paint: Math.floor(random() * PAINTS.length), x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, steer: 0, spin: 0, brake: false, signal: null,
       box: null, boxes: [], odometer: 0, hits: 0, panic: 0, stuck: 0, waiting: 0, ended: false, cause: 'free', denied: null };
     extend(car, 80); pose(car, 0, true);
@@ -298,11 +300,11 @@ export function createVehicles({ scene, network, plan, random = seededRandom(491
     return bodies.filter(b => b.ref !== car && Math.abs(b.x - car.x) < look + 8 && Math.abs(b.z - car.z) < look + 8 &&
       Math.abs(b.y - car.y) < 4 && (b.x - car.x) * fx + (b.z - car.z) * fz > 0);
   }
-  function inside(b, p) {
+  function inside(b, p, width) {
     const dx = p.x - b.x, dz = p.z - b.z, along = dx * b.fx + dz * b.fz, across = dx * -b.fz + dz * b.fx;
-    return Math.abs(along) < b.half + .3 && Math.abs(across) < b.width + HALF_WIDTH + .2 && Math.abs(p.y - b.y) < 2.5;
+    return Math.abs(along) < b.half + .3 && Math.abs(across) < b.width + width + .2 && Math.abs(p.y - b.y) < 2.5;
   }
-  function touches(w, p) { return Math.hypot(p.x - w.x, p.z - w.z) < w.r + HALF_WIDTH + .45 && Math.abs(p.y - w.y) < 2.2; }
+  function touches(w, p, width) { return Math.hypot(p.x - w.x, p.z - w.z) < w.r + width + .45 && Math.abs(p.y - w.y) < 2.2; }
   // The nearest thing on the planned path ahead: { gap, speed }.
   function scan(car, look, bodies, walkers) {
     const others = bodiesNear(car, look, bodies), near = walkers.filter(w => Math.abs(w.x - car.x) < look + 4 && Math.abs(w.z - car.z) < look + 4);
@@ -310,13 +312,13 @@ export function createVehicles({ scene, network, plan, random = seededRandom(491
     // Someone against the car's body or front bumper: it doesn't move at all.
     // People waiting at the kerb count only if they are actually in the way:
     // they wait for the car, so the car must not wait for them.
-    const fx = -Math.sin(car.yaw), fz = -Math.cos(car.yaw), width = HALF_WIDTH * car.body.scale[0];
+    const fx = -Math.sin(car.yaw), fz = -Math.cos(car.yaw), width = vehicleDimensions(car).halfWidth;
     for (const w of near) {
       const dx = w.x - car.x, dz = w.z - car.z, along = dx * fx + dz * fz, across = Math.abs(dx * -fz + dz * fx), size = w.waiting ? 0 : w.size ?? w.r;
       if (Math.abs(w.y - car.y) < 2.2 && along > -car.half && along < car.half + size + (w.waiting ? 0 : .4) && across < width + size + (w.waiting ? 0 : .1)) return { gap: 0, speed: 0, what: w.kind };
     }
     const people = near.filter(w => !w.waiting);
-    const hitAt = p => others.find(b => inside(b, p)) ?? people.find(w => touches(w, p)) ?? null;
+    const hitAt = p => others.find(b => inside(b, p, width)) ?? people.find(w => touches(w, p, width)) ?? null;
     for (let d = 0, before = 0; d <= look; before = d, d += STEP) {
       const found = hitAt(at(car, car.half + d));
       if (!found) continue;
@@ -407,7 +409,7 @@ export function createVehicles({ scene, network, plan, random = seededRandom(491
     const turn = car.piece.kind === 'connector' ? car.piece : car.route[0]?.kind === 'connector' && car.piece.path.length - car.s < 40 ? car.route[0] : null;
     car.signal = turn?.turn === 'left' || turn?.turn === 'uturn' ? 'left' : turn?.turn === 'right' ? 'right' : null;
     pose(car, dt);
-    car.spin -= car.speed * dt / .44;
+    car.spin -= car.speed * dt / (TYRE_RADIUS * car.body.wheelScale);
   }
 
   return {
@@ -433,14 +435,16 @@ export function createVehicles({ scene, network, plan, random = seededRandom(491
     drivable(car) {
       const model = createCar(PAINTS[car.paint]), [sx, sy, sz] = car.body.scale, spot = { x: car.x, y: car.y, z: car.z, yaw: car.yaw, pitch: car.pitch, roll: car.roll };
       for (const child of model.root.children) {
-        if (model.wheels.includes(child)) child.position.set(child.position.x * sx, child.position.y, child.position.z * sz);
-        else child.scale.set(sx, sy, sz);
+        if (model.wheels.includes(child)) {
+          child.position.set(child.position.x * sx, child.position.y + TYRE_RADIUS * (car.body.wheelScale - 1), child.position.z * sz);
+          child.scale.setScalar(car.body.wheelScale);
+        } else child.scale.set(sx, sy, sz);
       }
       model.root.position.set(spot.x, spot.y + .04, spot.z);
       model.root.rotation.set(spot.pitch, spot.yaw, spot.roll, 'YXZ');
       model.root.traverse(mesh => { if (mesh.isMesh) { mesh.castShadow = false; mesh.receiveShadow = true; } });
-      for (const wheel of model.wheels) wheel.rotation.x = car.spin;
-      return { ...model, ...spot, speed: 0, spawn: spot, paint: PAINTS[car.paint], body: car.body.id, trafficId: car.id, damageHits: car.hits };
+      for (const wheel of model.wheels) wheel.rotation.set(car.spin, wheel.position.z < 0 ? car.steer : 0, 0, 'YXZ');
+      return { ...model, ...spot, speed: 0, steer: car.steer, spawn: spot, paint: PAINTS[car.paint], body: car.body.id, trafficId: car.id, damageHits: car.hits };
     },
     dispose() { cars.length = 0; occupants.clear(); fleet.dispose(); },
   };

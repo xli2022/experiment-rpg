@@ -1,3 +1,5 @@
+import { circleHitsBox, surfaceHeightAt } from '../../core/physics.js';
+
 // Shared timing keeps the authored takeoff, the physical arc, and landing in sync.
 export const JUMP = Object.freeze({
   anticipation: .12,
@@ -74,7 +76,33 @@ export function beginJump(player) {
   return true;
 }
 
-export function stepJump(player, dt, groundY = 0) {
+export function stepJump(player, dt, groundY = 0, colliders = []) {
+  const startY = player.y;
+  advanceJump(player, dt, groundY);
+  if (player.y <= startY || !(player.launched || player.jumpPhase === 'fall')) return;
+
+  // Sweeping the head also catches thin overhangs between frames. Switch to
+  // a fall at contact so the absolute takeoff arc won't lift us through it.
+  const height = player.bodyHeight ?? 1.8;
+  let ceiling = Infinity;
+  for (const box of colliders) {
+    if (box.step) continue;
+    let bottom = box.minY;
+    if (box.surface || (box.a && box.b)) {
+      const surface = surfaceHeightAt(player.x, player.z, box);
+      if (surface === null) continue;
+      bottom = surface - (box.slabThickness ?? .5);
+    } else if (!(bottom >= startY + height - .02 && bottom < player.y + height)
+      || !circleHitsBox(player.x, player.z, .43, box)) continue;
+    if (bottom >= startY + height - .02) ceiling = Math.min(ceiling, bottom);
+  }
+  if (player.y + height <= ceiling) return;
+  player.y = Math.max(startY, ceiling - height);
+  player.velocityY = 0; player.launched = false; player.fallPeakY = player.y;
+  player.jumpPhase = 'fall'; player.jumpTime = 0;
+}
+
+function advanceJump(player, dt, groundY) {
   player.groundY = groundY;
   // Walking down a graded surface must not alternate between falling and
   // landing just because a 30 FPS step spans more slope than a 120 FPS step.

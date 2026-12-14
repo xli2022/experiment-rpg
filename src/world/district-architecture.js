@@ -9,7 +9,7 @@ const profile = (footprint, averageHeight, spread) => Object.freeze({
 export const DISTRICT_ARCHITECTURE = Object.freeze({
   core: profile('mixed', 114, 106),
   citadel: profile('hexagon', 140, 60),
-  'east-reach': profile('circle', 88, 64),
+  'east-reach': profile('mixed', 88, 64),
   'void-port': profile('rectangle', 18, 8),
   stacks: profile('circle', 102, 54),
   'north-ridge': profile('rectangle', 30, 16),

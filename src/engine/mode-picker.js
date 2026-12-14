@@ -14,7 +14,7 @@ export function modeCards(modes, storage) {
     const summary = m.saveSummary?.(storage) ?? null, preferred = m.id === last;
     return `<article class="mode-card${preferred ? ' preferred' : ''}" style="--mode-accent:${m.accent ?? '#deff7a'}" data-mode="${m.id}">
       <div class="mode-kicker">${esc(m.tagline ?? '')}</div><h3>${esc(m.title)}</h3><p>${esc(m.description ?? '')}</p>
-      <div class="mode-save">${summary ? esc(summary) : 'No saved game in this browser'}</div>
+      ${summary ? `<div class="mode-save">${esc(summary)}</div>` : ''}
       <div class="mode-actions"><button class="primary-button" ${preferred ? 'id="start-button" ' : ''}data-mode-start="${m.id}">${summary ? 'CONTINUE' : 'START'} <span>↗</span></button>
       ${summary ? `<button class="text-button" data-mode-new="${m.id}">New game…</button>` : ''}</div></article>`;
   }).join('');

@@ -6,7 +6,7 @@ import { WorldStream } from '../src/world/world-stream.js';
 import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
 import { MASTER_DISTRICTS as DISTRICTS } from '../src/world/master-plan.js';
 import { cachedInteriorPlan, levelY, floorPlan, INTERIOR } from '../src/world/interior-plan.js';
-import { interiorHull, interiorContext, interiorSpatial, toWorld, toLocal } from '../src/world/interior-physics.js';
+import { floorColliders, interiorHull, interiorContext, interiorSpatial, toWorld, toLocal } from '../src/world/interior-physics.js';
 import { circleHitsBox, overlapsHeight, rayBoxDistance, rayObstructionDistance, supportHeight, moveWithCollisions } from '../src/core/physics.js';
 import { footVelocity } from '../src/engine/player/locomotion.js';
 import { stepJump } from '../src/engine/player/jump.js';
@@ -22,6 +22,31 @@ for (const d of DISTRICTS) for (const block of city.metropolis.area(d.x - 90, d.
   if (plan && !byLayout.has(`${plan.layout}/${plan.footprint}`)) byLayout.set(`${plan.layout}/${plan.footprint}`, { p, plan });
 }
 const samples = [...byLayout.values()];
+
+test('upper cabinets follow kitchen counters and leave shop counters clear for their monitors', () => {
+  const plan = cachedInteriorPlan({ id: 'test-20market', type: 'market', footprint: 'rectangle',
+    x: 1, z: 2, y: 1, ground: .5, yaw: .4, w: 20, d: 20, h: 25 });
+  let kitchens = 0, shops = 0;
+  for (const [level, template] of plan.templates.entries()) {
+    const boxes = floorColliders(plan, level), y = levelY(plan, level);
+    for (const f of template.furniture.filter(f => f.item === 'counter')) {
+      const pieces = boxes.filter(b => b.id.startsWith(`interior:${plan.id}:${level}:${f.id}:`));
+      const cabinet = pieces.find(b => b.furniture === 'cupboard');
+      if (template.zones.find(z => z.id === f.zone).kind === 'shop') {
+        assert.ok(!cabinet && pieces.some(b => b.furniture === 'monitor'));
+        shops++;
+      } else {
+        const upper = INTERIOR.cupboard, offset = (upper.d - f.d) / 2;
+        const pos = toWorld(plan, f.x + Math.sin(f.yaw) * offset, f.z + Math.cos(f.yaw) * offset);
+        assert.ok(Math.hypot(cabinet.x - pos.x, cabinet.z - pos.z) < 1e-6);
+        assert.ok(cabinet.minY > y + f.h);
+        assert.equal(cabinet.maxY, y + upper.y + upper.h / 2);
+        kitchens++;
+      }
+    }
+  }
+  assert.ok(kitchens && shops);
+});
 const blocked = (spatial, x, y, z, radius = .43) => spatial.near(x, z, 2).some(b => !b.supportOnly && overlapsHeight(b, y) && circleHitsBox(x, z, radius, b));
 
 test('outside the door, the hull collides and blocks rays exactly like the shell', () => {
@@ -137,10 +162,13 @@ test('the interior clip patches exterior materials without changing their other 
   assert.match(shader.fragmentShader, /discard/);
   assert.ok(uniforms.interiorDoorHalf.value.every(v => v.w === 0) && uniforms.interiorCavity.value.w === 0, 'inactive until a lobby exists');
   assert.match(material.customProgramCacheKey(), /interior-clip/);
-  const facade = patchInteriorClip(createFacadeMaterial(), uniforms), facadeShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  const facade = createFacadeMaterial(), atlasKey = facade.customProgramCacheKey();
+  assert.match(atlasKey, /^building-facade-atlas-v\d+$/);
+  patchInteriorClip(facade, uniforms);
+  const facadeShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
   facade.onBeforeCompile(facadeShader);
   assert.match(facadeShader.vertexShader, /instanceWindowSeed/, 'the facade window patch still applies');
-  assert.match(facade.customProgramCacheKey(), /building-facade-atlas-v4\|interior-clip/);
+  assert.equal(facade.customProgramCacheKey(), atlasKey + '|interior-clip-v1');
   assert.ok(city.interiorClip.interiorDoorCenter.value.length === 4);
   assert.ok(INTERIOR.hull > 0);
 });

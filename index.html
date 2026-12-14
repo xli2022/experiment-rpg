@@ -23,11 +23,7 @@
       <div class="vignette" aria-hidden="true"></div>
       <div id="damage-flash" aria-hidden="true"></div>
       <div id="hud">
-        <header class="brand">
-          <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div><h1>AFTERLIGHT<span>™</span></h1><div class="brand-sub" id="brand-mode">CHOOSE A WAY TO PLAY</div></div>
-        </header>
-        <div class="world-status"><span class="live-dot"></span> <span id="mode-label">AFTERLIGHT</span> <span class="divider">/</span> <span id="district">EAST REACH</span></div>
+        <div class="world-status"><span class="live-dot"></span><span id="district"></span></div>
         <div class="top-actions">
           <button id="sound-button" class="icon-button" title="Toggle sound effects · dialogue voice is in settings" aria-label="Mute sound effects" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg></button>
           <button id="fullscreen-button" class="icon-button" title="Enter full screen" aria-label="Enter full screen" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
@@ -35,8 +31,7 @@
         </div>
         <aside class="map-panel">
           <button id="map-button" class="minimap-button" aria-label="Open city map" title="City map (M)"><canvas id="minimap" width="360" height="300"></canvas><span class="map-north">N</span><span class="map-corner tl"></span><span class="map-corner br"></span></button>
-          <div class="map-caption"><span><i></i><span id="map-district">EAST REACH</span></span><span id="game-time">23:48</span></div>
-          <div class="weather"><span>AFTERLIGHT CITY</span><span>18° &nbsp; LIGHT RAIN</span></div>
+          <div class="map-caption"><span><i></i><span id="map-district">EAST REACH</span></span><span id="weather-status">22° CLEAR SKY</span></div>
         </aside>
         <div id="crosshair" aria-hidden="true"><span></span><i></i><b></b></div>
         <div id="hitmarker" aria-hidden="true">×</div>
@@ -56,12 +51,14 @@
           <div class="climb-track"><i id="climb-progress"></i></div>
           <p id="climb-controls"></p>
         </section>
-        <div class="build-label">LIVE WORLD <span>●</span> <b id="fps">60</b> FPS</div>
       </div>
       <div id="welcome" class="welcome">
-        <div class="welcome-tag"><span class="live-dot"></span> CONNECTION ESTABLISHED</div>
-        <p class="welcome-kicker">AFTERLIGHT CITY</p>
-        <h2>Thirteen districts.<br>Play it your way<span>.</span></h2>
+        <h2 aria-label="Afterlight">
+          <svg viewBox="0 0 445 80" aria-hidden="true">
+            <path transform="translate(1 9) scale(1.24)" fill="var(--acid)" d="M0 48 12 0H24L12 48ZM18 48 25 20H37L33 37H44L41 48Z"/>
+            <text x="70" y="69" textLength="364" lengthAdjust="spacingAndGlyphs">AFTERLIGHT</text>
+          </svg>
+        </h2>
         <div id="mode-cards" class="mode-cards" aria-label="Game modes"></div>
         <p class="start-hint"><span class="desktop-only">WASD to move · Mouse or arrow keys to look</span><span class="touch-only">Left stick to move · Drag the right side to look</span></p>
       </div>
@@ -77,8 +74,9 @@
       </div>
       <div id="pause" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <section class="menu-card">
-          <div class="eyebrow">AFTERLIGHT <span>//</span> SYSTEM</div><h2 id="pause-title">Catch your breath.</h2><p class="menu-subtitle">The city will be here.</p>
-          <div class="setting-row"><label for="quality">Visual quality</label><select id="quality"><option value="high">High · neon bloom</option><option value="low">Performance · mobile</option></select></div>
+          <div class="eyebrow"><b id="mode-label">AFTERLIGHT</b> <span>·</span> <b id="fps">60</b> FPS</div><h2 id="pause-title">Catch your breath.</h2><p class="menu-subtitle">The city will be here.</p>
+          <div class="setting-row"><label for="quality">Visual quality</label><select id="quality"><option value="high">High · reflections &amp; bloom</option><option value="low">Performance · mobile</option></select></div>
+          <div class="setting-row"><label for="atmosphere">Lighting &amp; sky</label><select id="atmosphere"><option value="daylight">Daylight · afternoon</option><option value="dusk">Dusk · neon sunset</option><option value="night">Night · rain &amp; neon</option></select></div>
           <div class="setting-row"><label for="sensitivity">Look sensitivity</label><input id="sensitivity" type="range" min="0.4" max="2" step="0.1" value="1" /></div>
           <div class="setting-row"><label for="voice-enabled">Spoken NPC dialogue</label><input id="voice-enabled" type="checkbox" checked /></div>
           <div class="setting-row voice-volume-row"><label for="voice-volume">Voice volume <output id="voice-volume-value" for="voice-volume">80%</output></label><input id="voice-volume" type="range" min="0" max="100" step="5" value="80" /></div>
@@ -94,7 +92,7 @@
           <button id="change-mode-button" class="text-button">Change game mode…</button>
         </section>
       </div>
-      <div id="city-map" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="city-map-title"><section class="city-map-card"><div class="map-heading"><div><div class="eyebrow">AFTERLIGHT CITY / DISTRICT NETWORK</div><h2 id="city-map-title">Know your streets.</h2></div><button id="close-map" class="icon-button" aria-label="Close city map">×</button></div><canvas id="full-map" width="900" height="700"></canvas><div class="map-legend"><span><i class="legend-player"></i> YOU</span><span><i class="legend-car"></i> VEHICLE</span><span><i class="legend-goal"></i> OBJECTIVE</span></div></section></div>
+      <div id="city-map" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="city-map-title"><section class="city-map-card"><div class="map-heading"><div><div class="eyebrow">AFTERLIGHT CITY / DISTRICT NETWORK <span>·</span> <span id="game-time">23:48</span></div><h2 id="city-map-title">Know your streets.</h2></div><button id="close-map" class="icon-button" aria-label="Close city map">×</button></div><canvas id="full-map" width="900" height="700"></canvas><div class="map-legend"><span><i class="legend-player"></i> YOU</span><span><i class="legend-car"></i> VEHICLE</span><span><i class="legend-goal"></i> OBJECTIVE</span></div></section></div>
       <div id="service" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="service-title"><section class="service-card"><header class="rpg-heading"><div><div id="service-kicker" class="eyebrow"></div><h2 id="service-title"></h2></div><button class="icon-button" data-action="close" aria-label="Close panel">×</button></header><div id="service-content"></div></section></div>
       <div id="resident-chat" class="resident-chat hidden">
         <aside id="resident-bubble" class="resident-bubble" aria-label="Resident reply"><strong id="resident-bubble-name"></strong><p id="resident-text" class="resident-text" aria-live="polite" aria-atomic="true"></p></aside>

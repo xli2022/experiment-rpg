@@ -1,15 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readModel } from './helpers/model.js';
 import * as THREE from 'three';
+import { loadWorldModels } from '../src/world/world-models.js';
 import { createVerticalCity } from '../src/world/vertical-city.js';
 import { WorldStream, WORLD_GEOMETRY } from '../src/world/world-stream.js';
 import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
 import { buildingVolumes } from '../src/world/building-design.js';
 import { SpatialGrid } from '../src/core/spatial-grid.js';
 import { geometryVolume } from '../src/world/infrastructure-clearance.js';
-import { treeParts, shrubParts } from '../src/world/vegetation.js';
+import { treeParts, treeColliders, shrubParts } from '../src/world/vegetation.js';
 import { MASTER_DISTRICTS, terrainHeight } from '../src/world/master-plan.js';
-import { circleHitsBox } from '../src/core/physics.js';
+import { boxContainsPoint, circleHitsBox } from '../src/core/physics.js';
+
+// Use the same filename, mesh-name and transform mapping as the live city.
+// A renamed mesh must not silently fall back to a cylinder in these checks.
+test.before(async () => {
+  const fallback = { ...WORLD_GEOMETRY };
+  await loadWorldModels({ loadAsync: async url => (await readModel(url.replace('/models/', ''))).asset });
+  for (const [key, geometry] of Object.entries(WORLD_GEOMETRY)) {
+    if (['box', 'plane', 'hexagon', 'circle', 'terraceGarden'].includes(key)) continue;
+    assert.ok(fallback[key] && fallback[key] !== geometry, `Missing world geometry for ${key}`);
+    assert.equal(geometry.attributes.color.count, geometry.attributes.position.count, key);
+  }
+});
 
 function crownHits(vertices, index) {
   const bounds = new THREE.Box3().setFromPoints(vertices);
@@ -74,7 +88,7 @@ test('actual tree and shrub meshes clear buildings, roads, infrastructure and st
   const { trees, shrubs, city, buildingIndex } = worldAudit();
   for (const plant of trees.concat(shrubs)) {
     const parts = plant.type ? treeParts(plant) : shrubParts(plant);
-    for (const part of parts.filter(p => p.shape === 'crown' || p.shape === 'cone')) {
+    for (const part of parts.filter(p => p.shape === 'crown' || p.shape === 'shrubBush' || p.shape.endsWith('Canopy'))) {
       const vertices = verticesFor(part);
       assert.equal(crownHits(vertices, buildingIndex).length, 0, `${plant.id} foliage penetrates a building`);
       assert.equal(crownHits(vertices, city.metropolis.infrastructureIndex).length, 0, `${plant.id} foliage intersects infrastructure`);
@@ -100,16 +114,45 @@ test('grass beds follow the terrain plane without floating or entering roads', (
   assert.ok(sloped > 100, 'the check includes real hillside planting');
 });
 
+test('rotated and scaled solid trunks enclose the actual bark, with separate low planter collisions', () => {
+  const { trees } = worldAudit(), examples = new Map();
+  for (const tree of trees) {
+    const [stem] = treeParts(tree), key = tree.source + stem.shape;
+    if (!examples.has(key)) examples.set(key, tree);
+  }
+  assert.equal(new Set([...examples.values()].map(p => treeParts(p)[0].shape)).size, 6);
+  for (const tree of examples.values()) {
+    const [stem, , ...bed] = treeParts(tree), boxes = treeColliders(tree);
+    const trunks = boxes.filter(box => box.kind === 'tree');
+    const vertices = verticesFor(stem);
+    for (const v of vertices) {
+      // Above the first fork, thin limbs are deliberately permeable.
+      if (v.y > tree.y + 1.5 * stem.h && stem.shape !== 'treePalmTrunk') continue;
+      assert.ok(trunks.some(b => b.minY - .001 <= v.y && v.y <= b.maxY + .001 && boxContainsPoint(v.x, v.z, b, -.001)),
+        `${tree.id} exposed bark on ${stem.shape}`);
+    }
+    const base = boxes.find(b => b.kind === 'tree-bed');
+    assert.equal(!!base, bed.length > 0);
+    if (base) {
+      assert.equal(base.w, Math.max(...bed.map(b => b.w)));
+      assert.equal(base.maxY, Math.max(...bed.map(b => b.y + b.h / 2)));
+      assert.ok(trunks.every(b => b.w < base.w), 'the bed does not extend up the trunk');
+    }
+  }
+});
+
 test('all tree species render their real canopy sizes and keep matching solid trunks after streaming', () => {
   const { trees, city, stream } = worldAudit(), examples = new Map();
   for (const tree of trees) examples.set(`${tree.source}:${tree.type}`, tree);
-  assert.equal(examples.size, 4);
+  assert.deepEqual(new Set(examples.keys()), new Set([
+    'yard:broadleaf', 'yard:cypress', 'pocket:broadleaf', 'pocket:cypress', 'street:broadleaf',
+  ]));
   for (const tree of examples.values()) {
     const cell = stream.cell(Math.floor(tree.x / 96), Math.floor(tree.z / 96));
     stream.build(cell, 0); stream.build(cell, 1);
     const calls = [...cell.recipes[0].values(), ...cell.recipes[1].values()].flatMap(batch => batch.entries.map(p => ({ ...p, shape: batch.shape })));
     for (const expected of treeParts(tree)) {
-      assert.ok(calls.some(p => p.shape === expected.shape && ['x', 'y', 'z', 'w', 'h', 'd'].every(k => Math.abs(p[k] - expected[k]) < 1e-8)), 'renderer uses the same radius-one primitive dimensions audited for clearance');
+      assert.ok(calls.some(p => p.shape === expected.shape && ['x', 'y', 'z', 'w', 'h', 'd'].every(k => Math.abs(p[k] - expected[k]) < 1e-8)), 'renderer uses the same primitive dimensions audited for clearance');
     }
     const collider = city.spatial.near(tree.x, tree.z, 1).find(p => p.id === tree.id);
     assert.ok(collider && collider.walkable === false);

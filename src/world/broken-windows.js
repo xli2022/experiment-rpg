@@ -42,18 +42,19 @@ const toWorld = (origin, x, z) => {
   return { x: origin.x + x * c + z * s, z: origin.z - x * s + z * c };
 };
 
-export function createWindowBreakage(scene, metropolis, { limit = 600, radius = 260 } = {}) {
+export function createWindowBreakage(scene, metropolis, { limit = 600, radius = 260, openings = null } = {}) {
   const panes = createBrokenWindows({ limit });
   const material = new THREE.MeshBasicMaterial({ map: shardTexture(), color: 0xb9c3c7 });
   material.name = 'broken-window';
   const geometry = new THREE.PlaneGeometry(1, 1), mesh = new THREE.InstancedMesh(geometry, material, limit * 2);
   mesh.name = 'Broken windows'; mesh.frustumCulled = false; mesh.count = 0; scene.add(mesh);
   const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), scale = new THREE.Vector3(), quaternion = new THREE.Quaternion(), euler = new THREE.Euler(0, 0, 0, 'YXZ');
-  let drawn = -1, center = null;
+  let drawn = -1, center = null, lastOpenings;
 
   function redraw(focus) {
     let count = 0;
-    for (const { key, pieces, origin } of panes.all()) for (const pane of pieces) {
+    for (const { id, key, pieces, origin } of panes.all()) for (const pane of pieces) {
+      if (openings?.hasPane(id, key)) continue;
       const { wall } = pane, local = wallPoint(wall, (pane.s0 + pane.s1) / 2, .03), at = toWorld(origin, local.x, local.z);
       if (Math.hypot(at.x - focus.x, at.z - focus.z) > radius || count >= mesh.instanceMatrix.count) continue;
       const nx = wall.normal.x * Math.cos(origin.yaw) + wall.normal.z * Math.sin(origin.yaw), nz = -wall.normal.x * Math.sin(origin.yaw) + wall.normal.z * Math.cos(origin.yaw);
@@ -87,8 +88,8 @@ export function createWindowBreakage(scene, metropolis, { limit = 600, radius = 
       return { fresh, building: hit.p.id, key: hit.pane.key, x: at.x, y: wall.bottom + (hit.pane.v0 + hit.pane.v1) / 2, z: at.z, normal: { x: out.x, y: 0, z: out.z }, width: hit.pane.s1 - hit.pane.s0, height: hit.pane.v1 - hit.pane.v0 };
     },
     update(focus) {
-      if (drawn === panes.revision && center && Math.hypot(center.x - focus.x, center.z - focus.z) < 30) return;
-      drawn = panes.revision; center = { x: focus.x, z: focus.z }; redraw(focus);
+      if (drawn === panes.revision && lastOpenings === openings?.revision && center && Math.hypot(center.x - focus.x, center.z - focus.z) < 30) return;
+      lastOpenings = openings?.revision; drawn = panes.revision; center = { x: focus.x, z: focus.z }; redraw(focus);
     },
     clear() { panes.clear(); },
     dispose() { scene.remove(mesh); geometry.dispose(); material.map.dispose(); material.dispose(); mesh.dispose(); },

@@ -1,4 +1,4 @@
-import { CONTACTS, QUESTS, ENDINGS } from './content.js';
+import { CONTACTS, QUESTS } from './content.js';
 import { formatCurrency } from './currency.js';
 
 const greetings = {

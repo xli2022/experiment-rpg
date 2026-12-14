@@ -21,7 +21,7 @@ export default {
   id: 'free-roam',
   title: 'Free roam',
   tagline: 'SANDBOX / NO MISSIONS',
-  description: 'Just the city. Walk, climb, glide and drive anywhere, step into any building and ride its lifts, or borrow a car stopped at a red light.',
+  description: 'Explore thirteen districts on foot or by car. Climb a tower and glide over the city.',
   accent: '#7ee6e3',
   saveSummary(storage) {
     const progress = readProgress(storage);
@@ -40,8 +40,13 @@ export default {
     const stations = world.landmarks.filter(p => p.station);
     return {
       label: 'FREE ROAM',
-      spawn() { return progress.position && you.canStandAt(progress.position) ? progress.position : world.spawn; },
-      welcome: () => 'FREE ROAM // The city is yours. Enter any door; press E beside a stopped car to drive.',
+      spawn() {
+        const saved = progress.position, view = world.promenade;
+        if (!saved || !you.canStandAt(saved)) return view;
+        if (Math.hypot(saved.x - view.x, saved.y - view.y, saved.z - view.z) < 5) return { ...view, ...saved };
+        return saved;
+      },
+      welcome: () => 'Walk through any door. Interact with a stopped car to drive.',
       update() {
         const p = you.state;
         districts.add(world.districtAt(p.x, p.z).id);

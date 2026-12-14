@@ -129,14 +129,15 @@ Sources are layered, and each layer imports only those before it: `core` → `wo
 - `src/core/` — renderer-independent physics, collision geometry, spawn search, spatial grid, mesh helpers and quality budgets
 - `src/world/` — the static city behind `createWorld()`:
   - `master-plan.js` / `authored-plan.js` / `neighborhood-plan.js` / `infill-plan.js` — terrain, the road graph, district streets and infill
-  - `vertical-city.js` / `world-stream.js` — buildings, decks, collision and streamed instancing
+  - `vertical-city.js` / `world-stream.js` / `world-models.js` — buildings, decks, collision and streamed instancing
+  - `street-network.js` — the shared street graph used by city furniture, collision checks and traffic
   - `building-*.js` / `district-architecture.js` / `vegetation.js` / `wayfinding.js` — architecture, signs, planting and labels
   - `interior-plan.js` / `interior-physics.js` / `interiors.js` — enterable interiors
   - `view-cutaway.js` — fading whatever stands between the camera and the player
   - `atmosphere.js` — sky, lights, fog and rain
   - `landmarks.js` — the fixed sites every mode can use
 - `src/traffic/` — living streets behind `createTraffic()`:
-  - `network.js` — road graph, lanes, turn connectors, crosswalks and sidewalks
+  - `network.js` — exposes the shared lane, crosswalk and sidewalk graph to traffic
   - `signals.js` — signal timing and its props
   - `vehicles.js` — car agents and the instanced fleet
   - `pedestrians.js` — walkers and the avatar pool
@@ -165,13 +166,15 @@ Sources are layered, and each layer imports only those before it: `core` → `wo
 - `src/tools/` — the development character studio
 - `tests/` — Node test suites, one per area
 - `assets/characters/afterlight-characters.blend` — editable character source with packed textures
-- `scripts/build_characters.py` — original player/citizen Blender authoring and export pipeline
+- `scripts/build_vehicles.py`, `build_city_props.py`, `build_trees.py`, and `build_architecture.py` — Blender sources for the vehicle and street models
+- `scripts/build_characters.py` — the player and citizen base share one skinned model with independent runtime poses
+- `scripts/skinned_glb.py` — removes collapsed faces, isolates sharp folds and bakes MikkTSpace tangents for normal maps
 - `scripts/build_human_bases.py` — distinct female casual/tailored and male utility body/garment meshes, packed textures and retargeted motion
 - `scripts/build_visitors.py` / `scripts/visitor_surfaces.py` — author equipment variants, UVs and embedded PBR atlases in Blender, then export and reimport-check native animations
 - `tools/characters.html` / `scripts/check_characters.mjs` — development character studio and browser texture/pose audit
 - `scripts/retarget_animations.py` — transfers the downloaded animations to the character rig
 - `assets/animations/quaternius/` — original animation download, GLBs, and CC0 license
-- `public/models/` — self-contained player and crowd GLBs
+- `public/models/` — self-contained character, vehicle, prop and architecture GLBs
 
 Vex has anatomical proportions, a textured face, eyes and hair, a utility jacket with folds and normal maps, jeans, gloves, boots, and cybernetic details. The 49-bone rig uses Quaternius Universal Animation Library Standard v3 clips for idle, walking, jogging, sprinting, jump anticipation/flight/landing, pistol stance, recoil, and reloading. Locomotion blends with the upper-body weapon motion; playback follows actual travel speed to reduce foot sliding. The H-9 Ghost machine pistol follows the right hand and fits the downloaded two-handed pistol grip.
 

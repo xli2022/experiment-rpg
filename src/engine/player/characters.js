@@ -14,7 +14,7 @@ export function loadCharacterAssets() {
   if (!assets) {
     const loader = new GLTFLoader();
     const modelBase = `${import.meta.env?.BASE_URL ?? '/'}models/`;
-    assets = Promise.all([loader.loadAsync(`${modelBase}vex.glb`), loader.loadAsync(`${modelBase}citizen.glb`),
+    assets = Promise.all([loader.loadAsync(`${modelBase}vex.glb`),
       Promise.all(HUMAN_BASE_MODELS.map(profile => loader.loadAsync(`${modelBase}${profile.file}`).catch(error => {
         console.warn(`Could not load ${profile.id}; using the citizen base for its human profiles.`, error);
         return null;
@@ -24,31 +24,21 @@ export function loadCharacterAssets() {
         return null;
       }))),
     ])
-      .then(([player, citizen, humans, visitors]) => {
-        citizen.userData.baseModel = 'citizen';
+      .then(([player, humans, visitors]) => {
+        // Characters clone their own skeletons. The player and default crowd
+        // share one immutable source mesh, atlas and set of animation clips.
+        const citizen = { ...player, userData: { ...player.userData, baseModel: 'citizen' } };
         for (const [index, human] of humans.entries()) if (human) human.userData.baseModel = HUMAN_BASE_MODELS[index].id;
         // Preserve the glTF loader's color-space assignments: base color and
         // emissive maps are sRGB, while normal/roughness data stays linear.
         // Modest anisotropy keeps woven cloth and panel lines clear at angles.
-        for (const asset of [player, citizen, ...humans, ...visitors]) asset?.scene.traverse(object => {
+        for (const asset of [player, ...humans, ...visitors]) asset?.scene.traverse(object => {
           if (!object.isMesh) return;
           for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
             for (const value of Object.values(material)) if (value?.isTexture) value.anisotropy = Math.max(4, value.anisotropy);
           }
         });
-        // Both exports use the same atlas. Reuse GPU materials/textures as well.
-        const shared = new Map();
-        player.scene.traverse(object => { if (object.isMesh) shared.set(object.material.name, object.material); });
-        const unusedTextures = new Set();
-        citizen.scene.traverse(object => {
-          if (!object.isMesh || !shared.has(object.material.name)) return;
-          const old = object.material;
-          for (const value of Object.values(old)) if (value?.isTexture) unusedTextures.add(value);
-          object.material = shared.get(old.name);
-          old.dispose();
-        });
-        for (const texture of unusedTextures) texture.dispose();
-        for (const asset of [player, citizen, ...humans]) asset?.scene.traverse(object => {
+        for (const asset of [player, ...humans]) asset?.scene.traverse(object => {
           if (!object.isMesh) return;
           for (const material of Array.isArray(object.material) ? object.material : [object.material]) polishCharacterMaterial(material);
         });
@@ -61,6 +51,10 @@ export function loadCharacterAssets() {
   return assets;
 }
 
+let weaponTemplate = null, backPackTemplate = null;
+export function setWeaponTemplate(scene) { weaponTemplate = scene ?? null; }
+export function setBackPackTemplate(scene) { backPackTemplate = scene ?? null; }
+
 const weaponGeometry = new RoundedBoxGeometry(1, 1, 1, 2, .075);
 function weaponPart(parent, size, pos, material) {
   const mesh = new THREE.Mesh(weaponGeometry, material);
@@ -70,20 +64,31 @@ function weaponPart(parent, size, pos, material) {
 
 function createWeapon() {
   const gun = new THREE.Group(); gun.name = 'GhostMachinePistol';
-  const body = new THREE.MeshStandardMaterial({ color: 0x33414a, roughness: .48, metalness: .7 });
-  const rubber = new THREE.MeshStandardMaterial({ color: 0x10151c, roughness: .86 });
-  const trim = new THREE.MeshStandardMaterial({ color: 0x90aea8, roughness: .3, metalness: .85 });
-  const glow = new THREE.MeshStandardMaterial({ color: 0x72dcc4, emissive: 0x43d4b7, emissiveIntensity: .9 });
-  weaponPart(gun, [.045, .071, .205], [0, .050, -.048], body);
-  weaponPart(gun, [.043, .038, .23], [0, .096, -.048], body);
-  weaponPart(gun, [.037, .118, .049], [0, -.041, .031], rubber).rotation.x = -.22;
-  weaponPart(gun, [.042, .016, .055], [0, -.104, .018], body);
-  weaponPart(gun, [.043, .021, .061], [0, -.005, -.051], rubber);
-  weaponPart(gun, [.005, .042, .061], [-.023, .013, -.053], trim);
-  weaponPart(gun, [.005, .042, .061], [.023, .013, -.053], trim);
-  weaponPart(gun, [.027, .026, .031], [0, .123, .014], trim);
-  weaponPart(gun, [.005, .011, .059], [.025, .08, -.03], glow);
-  for (let i = 0; i < 5; i++) weaponPart(gun, [.003, .023, .005], [.023, .093, .008 + i * .012], trim);
+  const body = new THREE.MeshStandardMaterial({ color: 0x33414a, roughness: .42, metalness: .72 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x10151c, roughness: .84 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x90aea8, roughness: .28, metalness: .88 });
+  const glow = new THREE.MeshStandardMaterial({ color: 0x72dcc4, emissive: 0x43d4b7, emissiveIntensity: 1.1 });
+  if (weaponTemplate) {
+    const matByName = { WeaponBody: body, WeaponGrip: rubber, WeaponTrim: trim, WeaponGlow: glow };
+    weaponTemplate.traverse(obj => {
+      if (!obj.isMesh) return;
+      const mat = matByName[obj.material?.name] ?? body;
+      const mesh = new THREE.Mesh(obj.geometry, mat);
+      mesh.name = obj.name;
+      gun.add(mesh);
+    });
+  } else {
+    weaponPart(gun, [.045, .071, .205], [0, .050, -.048], body);
+    weaponPart(gun, [.043, .038, .23], [0, .096, -.048], body);
+    weaponPart(gun, [.037, .118, .049], [0, -.041, .031], rubber).rotation.x = -.22;
+    weaponPart(gun, [.042, .016, .055], [0, -.104, .018], body);
+    weaponPart(gun, [.043, .021, .061], [0, -.005, -.051], rubber);
+    weaponPart(gun, [.005, .042, .061], [-.023, .013, -.053], trim);
+    weaponPart(gun, [.005, .042, .061], [.023, .013, -.053], trim);
+    weaponPart(gun, [.027, .026, .031], [0, .123, .014], trim);
+    weaponPart(gun, [.005, .011, .059], [.025, .08, -.03], glow);
+    for (let i = 0; i < 5; i++) weaponPart(gun, [.003, .023, .005], [.023, .093, .008 + i * .012], trim);
+  }
   const muzzle = new THREE.Object3D(); muzzle.name = 'Muzzle'; muzzle.position.set(0, .082, -.176); gun.add(muzzle);
   const flash = new THREE.Mesh(new THREE.OctahedronGeometry(.07), new THREE.MeshBasicMaterial({ color: 0xffec95 }));
   flash.scale.set(.5, .5, 2.3); flash.position.copy(muzzle.position); flash.visible = false; gun.add(flash);
@@ -91,7 +96,6 @@ function createWeapon() {
 }
 
 const upperBody = /^(Spine|Chest|Neck|Head|Clavicle|UpperArm|Forearm|Hand|Finger)/;
-const motionSpeed = { Walk: 1.084589, Jog: 5.959281, Run: 9.177293 };
 const locomotion = ['Idle', 'Walk', 'Jog', 'Run'];
 const required = [...locomotion, 'JumpStart', 'JumpLoop', 'JumpLand', 'ArmedIdle', 'Aim', 'AimUp', 'AimDown', 'Reload', 'Fire'];
 
@@ -110,6 +114,37 @@ function polishCharacterMaterial(material) {
   }
   for (const texture of Object.values(material)) if (texture?.isTexture) texture.anisotropy = Math.max(4, texture.anisotropy);
   material.envMapIntensity = .48;
+}
+
+// The player and pedestrians share a glTF atlas. Dye only the player's
+// jacket, keeping its baked seams, weave and normal map. The panel lines
+// are laid out on the rest pose so they follow the elbows through animation.
+function courierJacket(source) {
+  const material = source.clone();
+  material.onBeforeCompile = shader => {
+    const varying = 'varying vec3 vTailoring;\n';
+    shader.vertexShader = varying + shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vTailoring = position;`);
+    shader.fragmentShader = varying + shader.fragmentShader.replace('#include <map_fragment>', `
+      #include <map_fragment>
+      float weave = dot(diffuseColor.rgb, vec3(.21, .72, .07));
+      float x = abs(vTailoring.x), y = vTailoring.y;
+      float shoulder = smoothstep(.22, .27, x);
+      float panel = mix(y - 1.30 - x * .7, .46 - x + .32 * (y - 1.53), shoulder);
+      float seam = max(.002, fwidth(panel));
+      vec3 ink = vec3(.012, .029, .048);
+      vec3 bone = vec3(.86, .84, .74);
+      vec3 saffron = vec3(1., .31, .012);
+      vec3 dye = mix(ink, saffron, smoothstep(-seam, seam, panel));
+      dye = mix(dye, bone, smoothstep(.057 - seam, .057 + seam, panel));
+      float piping = abs(panel + .033);
+      dye = mix(dye, bone, 1. - smoothstep(.004, .004 + seam, piping));
+      float cuff = smoothstep(.67, .68, x) - smoothstep(.7, .71, x);
+      dye = mix(dye, saffron, cuff);
+      diffuseColor.rgb = dye * clamp(pow(weave * 14., .62), .12, 1.3);`);
+  };
+  return material;
 }
 
 function footContactPoints(body) {
@@ -138,6 +173,7 @@ export function createCharacter(asset) {
     if (object.isMesh) {
       object.frustumCulled = false;
       object.castShadow = true; object.receiveShadow = true;
+      if (object.material.name === 'Jacket') object.material = courierJacket(object.material);
       for (const material of Array.isArray(object.material) ? object.material : [object.material]) polishCharacterMaterial(material);
     }
   });
@@ -154,6 +190,21 @@ export function createCharacter(asset) {
   gun.quaternion.copy(handWorld.clone().invert());
   gun.position.copy(new THREE.Vector3(0, -.028, -.035).applyQuaternion(handWorld.clone().invert()));
   hand.add(gun); calibration.stop();
+  const chest = bones.get('Chest');
+  if (backPackTemplate && chest) {
+    const pack = new THREE.Group(); pack.name = 'VexTacticalPack';
+    const shell = new THREE.MeshStandardMaterial({ color: 0x11171f, roughness: .52, metalness: .35 });
+    const alloy = new THREE.MeshStandardMaterial({ color: 0x5c707d, roughness: .28, metalness: .84 });
+    const glow = new THREE.MeshStandardMaterial({ color: 0x6de6df, emissive: 0x2fd6c6, emissiveIntensity: 1.6 });
+    const byName = { PackShell: shell, PackAlloy: alloy, PackGlow: glow };
+    backPackTemplate.traverse(obj => {
+      if (!obj.isMesh) return;
+      const mesh = new THREE.Mesh(obj.geometry, byName[obj.material?.name] ?? shell);
+      mesh.name = obj.name; mesh.castShadow = false; mesh.receiveShadow = true;
+      pack.add(mesh);
+    });
+    chest.add(pack);
+  }
   const lower = {}, upper = {};
   for (const name of required.filter(name => !name.startsWith('Aim'))) {
     const split = isUpper => new THREE.AnimationClip(`${name}_${isUpper ? 'upper' : 'lower'}`, clips[name].duration,
@@ -170,6 +221,7 @@ export function createCharacter(asset) {
     aim[direction] = mixer.clipAction(clip).setEffectiveWeight(0).setEffectiveTimeScale(0).play();
   }
   const model = { root, body, bones, mixer, lower, upper, aim, clips, gun, muzzle, flash,
+    motionSpeeds: asset.userData.motionSpeeds,
     time: 0, phase: 0, shotAge: 100, combatTimer: 0, combatWeight: 0,
     baseWeights: { Idle: 1, Walk: 0, Jog: 0, Run: 0, JumpStart: 0, JumpLoop: 0, JumpLand: 0, ArmedIdle: 0 },
     reloadAge: 0, wasReloading: false, animation: 'Idle', aimPitch: 0,
@@ -237,7 +289,7 @@ export function animateCharacter(model, aiming, dt, options = {}) {
     model.baseWeights[name] = THREE.MathUtils.damp(model.baseWeights[name], targetWeights[name] || 0, rate, dt);
     total += model.baseWeights[name];
   }
-  if (moving) model.phase = (model.phase + dt * speed / (motionSpeed[gait] * model.clips[gait].duration)) % 1;
+  if (moving) model.phase = (model.phase + dt * speed / (model.motionSpeeds[gait] * model.clips[gait].duration)) % 1;
   for (const action of [...Object.values(model.lower), ...Object.values(model.upper)]) action.setEffectiveWeight(0);
   const reloadWeight = reloading ? Math.min(1, model.reloadAge / .07) : 0;
   const fireDuration = .25;
@@ -246,7 +298,7 @@ export function animateCharacter(model, aiming, dt, options = {}) {
     const weight = rawWeight / total;
     const duration = model.clips[name].duration;
     let time = model.time % duration;
-    if (motionSpeed[name]) time = model.phase * duration;
+    if (model.motionSpeeds[name]) time = model.phase * duration;
     if (name in model.jumpTimes) time = name === 'JumpLoop'
       ? model.jumpTimes[name] % duration
       : Math.min(duration - .001, model.jumpTimes[name]);

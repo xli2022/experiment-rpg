@@ -23,7 +23,6 @@ export const INTERIOR = Object.freeze({
   lift: 2.4, liftAbove: 3, ring: 2.4, minDepth: 3.2,
 });
 const OPEN_KINDS = new Set(['landing', 'lobby', 'office', 'shop', 'hall']);
-const PUBLIC = { market: 'shop', terrace: 'shop', apartment: 'lobby', office: 'lobby', civic: 'lobby' };
 // Industrial sheds keep high clerestory bands as fractions of a 2.7 m bay.
 // Other buildings open the facade's own panes (facade-windows.js).
 const INDUSTRIAL_WINDOWS = { width: .8, sill: 2.7, head: 3.4 };
@@ -143,8 +142,8 @@ function coreZones(core) {
   };
 }
 
-function floorRole(type, level, regionId, hasEntrance) {
-  if (level === 0 && hasEntrance) return PUBLIC[type] ?? 'lobby';
+function floorRole(type, level, hasEntrance) {
+  if (level === 0 && hasEntrance) return type === 'market' ? 'shop' : 'lobby';
   if (type === 'office') return 'office';
   if (type === 'civic') return level === 0 ? 'lobby' : 'office';
   if (type === 'market' && level === 0) return 'shop';
@@ -254,7 +253,7 @@ function floorTemplate(plan, ctx, level, random) {
     for (const reg of ctx.regions) {
       if (!reg.polygon.length) continue;
       if (!reg.side || polygonArea(reg.polygon) < 2.5) { const r = { id: `r${rooms.length}`, kind: 'void', unit: null, zones: [], parent: null }; rooms.push(r); addZone('void', reg.polygon, r); continue; }
-      const role = floorRole(type, level, reg.id, entranceIn(reg.polygon));
+      const role = floorRole(type, level, entranceIn(reg.polygon));
       if (narrowness(reg.polygon) < 2.2 || polygonArea(reg.polygon) < 9) {
         const reach = reg.side.s[1] - reg.side.s[0] >= 1.3;
         const r = { id: `r${rooms.length}`, kind: reach ? 'storage' : 'void', unit: null, zones: [], parent: reach ? 'landing' : null };
@@ -273,7 +272,7 @@ function floorTemplate(plan, ctx, level, random) {
     }
   }
   const template = { level: Math.min(level, 1), zones, rooms, units };
-  buildWalls(plan, ctx, template, level);
+  buildWalls(plan, ctx, template);
   placeWindows(plan, ctx, template, level);
   furnish(plan, template, random);
   light(template, ctx.core);
@@ -281,7 +280,7 @@ function floorTemplate(plan, ctx, level, random) {
 }
 
 // Walls follow every shared zone edge between different, closed rooms.
-function buildWalls(plan, ctx, template, level) {
+function buildWalls(plan, ctx, template) {
   const { zones, rooms } = template, byId = new Map(rooms.map(r => [r.id, r])), walls = [], doors = [];
   const stair = ctx.core?.stair;
   const isOpen = (za, zb, seg) => {
@@ -371,6 +370,14 @@ function placeWindows(plan, ctx, template, level) {
     }
   }
   template.perimeter = perimeter; template.windows = windows;
+}
+
+// Worktop accessories are in the furniture's local frame, independent of
+// the orientation of the furnishing and the building.
+export function monitorMount(f) {
+  if (f.item === 'desk') return { x: 0, z: -f.d / 2 + .125 };
+  if (f.item === 'reception') return { x: .45, z: -.08 };
+  return { x: -f.w * .26, z: -.04 };
 }
 
 // Each room's furnishings: [item, width, depth, height, placement, chance].
@@ -496,9 +503,10 @@ function connected({ minX, minZ, cell, nx, nz, inside, count, seeds }, pieces) {
   if (freeCells.length < inside.length) freeCells = new Uint8Array(inside.length);
   const free = freeCells.subarray(0, inside.length);
   free.set(inside);
-  // Stamp each piece, grown by the body's radius, over the cells it covers.
+  // Stamp each piece, grown by the body's radius + sub-cell margin, over the cells it covers.
+  const pad = WALK_RADIUS + .05;
   for (const o of pieces) {
-    const r = Math.hypot(o.w, o.d) / 2 + WALK_RADIUS, c = Math.cos(o.yaw), s = Math.sin(o.yaw), hw = o.w / 2, hd = o.d / 2;
+    const r = Math.hypot(o.w, o.d) / 2 + pad, c = Math.cos(o.yaw), s = Math.sin(o.yaw), hw = o.w / 2, hd = o.d / 2;
     for (let i = Math.max(0, Math.floor((o.x - r - minX) / cell)); i < Math.min(nx, Math.ceil((o.x + r - minX) / cell)); i++) {
       const dx = minX + (i + .5) * cell - o.x;
       for (let j = Math.max(0, Math.floor((o.z - r - minZ) / cell)); j < Math.min(nz, Math.ceil((o.z + r - minZ) / cell)); j++) {
@@ -506,7 +514,7 @@ function connected({ minX, minZ, cell, nx, nz, inside, count, seeds }, pieces) {
         if (!free[k]) continue;
         // As rectDistance, unrolled: the cell centre in the piece's frame.
         const dz = minZ + (j + .5) * cell - o.z, ex = Math.max(0, Math.abs(dx * c - dz * s) - hw), ez = Math.max(0, Math.abs(dx * s + dz * c) - hd);
-        if (ex * ex + ez * ez < WALK_RADIUS * WALK_RADIUS) { free[k] = 0; count--; }
+        if (ex * ex + ez * ez < pad * pad) { free[k] = 0; count--; }
       }
     }
   }
@@ -596,6 +604,21 @@ function furnish(plan, template, random) {
         for (const c of candidates) {
           const f = { item, mode, w, d, h, zone: zone.id, x: c.x, z: c.z, yaw: 0 };
           if (rectCorners(f).every(p => inZone(faces, p.x, p.z, mode === 'grid' ? 1 : .9)) && ok(f, .9)) placed.push(f);
+        }
+      }
+    }
+    // Long public rooms get a low planter and integrated seating in the
+    // open bay. Leave a full aisle on every side, including behind the desk.
+    if (['lobby', 'office'].includes(zone.kind) && polygonArea(zone.polygon) > 75) {
+      const b = bounds(zone.polygon), center = polygonCentroid(zone.polygon);
+      const wide = b.maxX - b.minX >= b.maxZ - b.minZ;
+      const span = wide ? b.maxX - b.minX : b.maxZ - b.minZ;
+      for (const k of [.21, -.21, 0, .33, -.33]) {
+        const f = { item: 'planter', mode: 'free', w: 2.8, d: .96, h: 1.46, zone: zone.id,
+          x: center.x + (wide ? k * span : 0), z: center.z + (wide ? 0 : k * span), yaw: wide ? 0 : Math.PI / 2 };
+        if (rectCorners(f).every(p => inZone(faces, p.x, p.z, 1.45)) && ok(f, 1.25)) {
+          placed.push(f);
+          break;
         }
       }
     }

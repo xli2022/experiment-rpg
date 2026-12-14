@@ -7,7 +7,7 @@ import { AFTERLIGHT_LANDMARKS as LANDMARKS } from '../src/world/landmarks.js';
 import { MASTER_DISTRICTS as DISTRICTS } from '../src/world/master-plan.js';
 import { cachedInteriorPlan, levelY } from '../src/world/interior-plan.js';
 import { interiorContext, toWorld } from '../src/world/interior-physics.js';
-import { circleHitsBox, moveWithCollisions, overlapsHeight, supportHeight } from '../src/core/physics.js';
+import { circleHitsBox, moveWithCollisions, orientedBox, overlapsHeight, supportHeight } from '../src/core/physics.js';
 import { footVelocity } from '../src/engine/player/locomotion.js';
 import { beginJump, stepJump } from '../src/engine/player/jump.js';
 import { VAULT, windowAhead, planVault, startVault, stepVault } from '../src/engine/player/window-vault.js';
@@ -78,6 +78,17 @@ test('jumping at a window from inside climbs over the sill and drops out, glass 
     if (!broken) assert.ok(city.windows.of(w.p.id).size > 0, 'the vault smashes the glass');
   }
   assert.deepEqual(failed, []);
+});
+
+test('vaults use the clear portion of a pane or stop before a solid sign', () => {
+  const w = windows[0], player = { x: 0, y: w.floor, z: 0, groundY: w.floor };
+  const hit = city.windows.find(glass(w)), direct = planVault(player, hit);
+  const { end, normal } = direct, turn = Math.atan2(normal.x, normal.z);
+  const sign = orientedBox(end.x, end.z, 6, .4, turn, end.y + 2, end.y);
+  assert.equal(planVault(player, hit, [sign]), null);
+  const bracket = orientedBox(end.x + normal.z * .36, end.z - normal.x * .36, .1, .7, turn, end.y + 2, end.y);
+  const shifted = planVault(player, hit, [bracket]);
+  assert.ok(shifted && !circleHitsBox(shifted.end.x, shifted.end.z, .43, bracket));
 });
 
 test('a vault needs a sill within reach and an opening to duck through', () => {

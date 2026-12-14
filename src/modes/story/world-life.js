@@ -2,14 +2,17 @@ import * as THREE from 'three';
 import { createNPC } from '../../actors/npc-appearance.js';
 import { NPC_PROFILES } from '../../actors/npc-profiles.js';
 import { material } from '../../core/mesh-kit.js';
+import { orientedBox } from '../../core/physics.js';
+import { SpatialGrid } from '../../core/spatial-grid.js';
 import { WORLD_OBJECTS } from './content.js';
 
 export const SYMBOLS = { contact: '●', terminal: '◇', transit: 'T', rest: '+', board: '≡', memory: '◈', cache: '□' };
 export const COLORS = { contact: '#deff7a', terminal: '#e8cd95', transit: '#7ee6e3', rest: '#7de5ad', board: '#e9ecbc', memory: '#c5a3ff', cache: '#a8bec9' };
 export const WORLD_LABEL_LAYOUT = Object.freeze({ rootOffsetY: .07, offsetY: 3, width: 4.4, height: .83 });
 
-export function createWorldLife(scene, asset, game, humanBases = {}) {
+export function createWorldLife(scene, asset, game, humanBases = {}, spatial) {
   const objects = [], people = [], avatars = {}, owned = [];
+  const solids = new SpatialGrid();
   // Geometry and materials made here (not mesh-kit's shared ones), released by dispose().
   const own = resource => { owned.push(resource); return resource; };
   const frustum = new THREE.Frustum(), projection = new THREE.Matrix4(), bounds = new THREE.Sphere(new THREE.Vector3(), 3.5);
@@ -24,6 +27,12 @@ export function createWorldLife(scene, asset, game, humanBases = {}) {
   }
   for (const place of WORLD_OBJECTS) {
     const root = new THREE.Group(); root.position.set(place.x, (place.y ?? 0) + WORLD_LABEL_LAYOUT.rootOffsetY, place.z); scene.add(root);
+    const solid = (kind, mesh) => {
+      const { width, depth, height } = mesh.geometry.parameters, pos = mesh.position;
+      const y = root.position.y + pos.y;
+      solids.add(orientedBox(place.x + pos.x, place.z + pos.z, width, depth, 0, y + height / 2, y - height / 2,
+        { kind, id: `story:${place.id}:${kind}`, placeId: place.id }));
+    };
     const color = place.color ?? COLORS[place.type];
     const mat = own(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .8 }));
     const ring = new THREE.Mesh(ringGeometry, mat); ring.rotation.x = -Math.PI / 2; root.add(ring);
@@ -41,20 +50,30 @@ export function createWorldLife(scene, asset, game, humanBases = {}) {
     } else if (place.type === 'cache') {
       body = new THREE.Mesh(cacheGeometry, material(0x556777, 0x23475a, .4)); body.position.y = .3; root.add(body);
       const band = new THREE.Mesh(own(new THREE.BoxGeometry(.74, .055, .58)), mat); band.position.y = .48; root.add(band);
+      solid('cache', body);
     } else {
       body = new THREE.Mesh(own(new THREE.BoxGeometry(place.type === 'transit' ? 1.05 : .72, 1.9, .4)), material(0x203a48)); body.position.y = .95; root.add(body);
       const screen = new THREE.Mesh(own(new THREE.BoxGeometry(.61, .6, .43)), mat); screen.position.y = 1.4; root.add(screen);
-      if (place.type === 'rest') { const bench = new THREE.Mesh(own(new THREE.BoxGeometry(2.5, .45, .9)), material(0x39564e)); bench.position.set(0, .4, 1.2); root.add(bench); }
+      solid('terminal', body);
+      if (place.type === 'rest') {
+        const bench = new THREE.Mesh(own(new THREE.BoxGeometry(2.5, .45, .9)), material(0x39564e));
+        bench.position.set(0, .4, 1.2); root.add(bench);
+        solid('bench', bench);
+      }
     }
     const label = new THREE.Sprite(own(new THREE.SpriteMaterial({ map: labelTexture(`${SYMBOLS[place.type]}  ${place.name}`, color), transparent: true, depthTest: true })));
     label.position.y = place.labelHeight ?? WORLD_LABEL_LAYOUT.offsetY;
     label.scale.set(WORLD_LABEL_LAYOUT.width, WORLD_LABEL_LAYOUT.height, 1); root.add(label);
     objects.push({ ...place, root, body, ring, label });
   }
+  // Frustum culling never changes collision. Collected caches and unloaded
+  // story mode must leave no invisible obstacles in the shared city.
+  const detach = spatial?.attach((...bounds) => solids.query(...bounds).filter(b => !game.data.collected.includes(b.placeId)));
   return {
     objects, avatars,
     /** Remove everything from the scene and release what this module created. */
     dispose() {
+      detach?.();
       for (const object of objects) scene.remove(object.root);
       for (const avatar of Object.values(avatars)) avatar.dispose?.();
       for (const resource of owned.splice(0)) resource.dispose();

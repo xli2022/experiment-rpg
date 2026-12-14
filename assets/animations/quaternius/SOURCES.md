@@ -28,6 +28,6 @@ The retained ZIP is the unmodified download. `UAL1_Standard.glb` contains 43 in-
 
 Hit and Driving are available in the exports for future controller work. The current vehicle view hides the player model. The free pack does not supply directional pistol locomotion; armed movement blends the forward locomotion clips with the pistol upper body.
 
-`scripts/retarget_animations.py` maps the source rig onto the MakeHuman-based Afterlight rig. It calibrates facing, bind pose, and palm orientation, transfers joint rotations and scaled pelvis motion, and bakes self-contained clips into `public/models/vex.glb` and `citizen.glb`. No runtime downloads, account, or animation service is required.
+`scripts/retarget_animations.py` maps the source rig onto the MakeHuman-based Afterlight rig. It calibrates facing, bind pose, and palm orientation, transfers joint rotations and scaled pelvis motion, and bakes self-contained clips into `public/models/vex.glb`, shared by the player and the default crowd base. No runtime downloads, account, or animation service is required.
 
 Walk, jog, and sprint playback rates use the distance covered by their corresponding root-motion clips, scaled to the character's height. Both the source data and the packed editable Blender file are included for future animation work.

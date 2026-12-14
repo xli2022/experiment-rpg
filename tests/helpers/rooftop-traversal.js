@@ -102,9 +102,10 @@ export function simulateRoofJump(pair, spatial, fps, lane = 0) {
     const progress = (player.x - origin.x) * direction.x + (player.z - origin.z) * direction.z;
     const axes = progress < stopAt ? { x: direction.x, y: -direction.z } : { x: 0, y: 0 };
     const delta = footVelocity(player, axes, 0, 1 / fps, { sprint: true });
-    moveWithCollisions(player, delta.x, delta.z, .43, spatial.near(player.x, player.z, 3));
+    const colliders = spatial.near(player.x, player.z, 3);
+    moveWithCollisions(player, delta.x, delta.z, .43, colliders);
     const groundY = supportHeight(player.x, player.z, spatial.near(player.x, player.z, 2), player.y + .35, terrainHeight(player.x, player.z));
-    stepJump(player, 1 / fps, groundY);
+    stepJump(player, 1 / fps, groundY, colliders);
     leftSource ||= !boxContainsPoint(player.x, player.z, source.box);
     if (player.jumpPhase === 'land') {
       // Falling is resolved after horizontal collision. A center supported by

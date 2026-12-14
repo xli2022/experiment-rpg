@@ -1,4 +1,5 @@
 import { footprintVertices, polygonFaces } from './geometry.js';
+import { vehicleDimensions } from './vehicle-dimensions.js';
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const damp = (a, b, speed, dt) => a + (b - a) * (1 - Math.exp(-speed * dt));
 export const angleDelta = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
@@ -119,21 +120,81 @@ export function circlePush(x, z, radius, box) {
   return { x: lx * c + lz * s, z: -lx * s + lz * c };
 }
 
-// Resolve movement in small steps so sprinting and fast cars cannot tunnel through walls.
-// `limit` is the world's half-size; positions are clamped inside it.
+// Test both sets of separating axes in the obstacle's local frame. The smallest
+// overlap gives the push direction for a bumper, a door or a glancing corner.
+function carPush(x, z, hull, box) {
+  const p = boxCoordinates(x, z, box), yaw = box.yaw ?? 0;
+  const c = Math.cos(hull.yaw - yaw), s = Math.sin(hull.yaw - yaw);
+  let depth = Infinity, nx = 0, nz = 0;
+  function overlap(ax, az) {
+    const center = ax * p.x + az * p.z;
+    const radius = (hull.w * Math.abs(ax * c - az * s) + hull.d * Math.abs(ax * s + az * c)) / 2;
+    let high = (Math.abs(ax) * p.w + Math.abs(az) * p.d) / 2, low = -high;
+    if (box.vertices) {
+      low = Infinity; high = -Infinity;
+      for (const v of box.vertices) {
+        const proj = v.x * ax + v.z * az;
+        low = Math.min(low, proj); high = Math.max(high, proj);
+      }
+    }
+    const forward = high - center + radius, back = center + radius - low;
+    if (forward <= 0 || back <= 0) return false;
+    if (Math.min(forward, back) < depth) {
+      depth = Math.min(forward, back);
+      nx = forward < back ? ax : -ax;
+      nz = forward < back ? az : -az;
+    }
+    return true;
+  }
+  if (!overlap(c, -s) || !overlap(s, c)) return null;
+  if (box.faces) {
+    for (const f of box.faces) if (!overlap(f.nx, f.nz)) return null;
+  } else if (!overlap(1, 0) || !overlap(0, 1)) return null;
+  return { x: (nx * Math.cos(yaw) + nz * Math.sin(yaw)) * (depth + 1e-5),
+    z: (nz * Math.cos(yaw) - nx * Math.sin(yaw)) * (depth + 1e-5) };
+}
+
 export function moveWithCollisions(position, dx, dz, radius, colliders, limit = Infinity) {
-  if (!Array.isArray(colliders)) colliders = colliders.query(Math.min(position.x, position.x + dx) - radius, Math.min(position.z, position.z + dz) - radius, Math.max(position.x, position.x + dx) + radius, Math.max(position.z, position.z + dz) + radius);
+  return resolveMotion(position, dx, dz, radius, colliders, limit);
+}
+
+export function moveCarWithCollisions(car, dx, dz, colliders, limit = Infinity) {
+  const hull = carCollider(car);
+  return resolveMotion(car, dx, dz, hull.w / 2, colliders, limit, hull);
+}
+
+// Resolve movement in small steps so sprinting and fast cars cannot tunnel through walls.
+function resolveMotion(position, dx, dz, radius, colliders, limit, hull = null) {
+  const rx = hull ? (hull.maxX - hull.minX) / 2 : radius, rz = hull ? (hull.maxZ - hull.minZ) / 2 : radius;
+  if (!Array.isArray(colliders)) colliders = colliders.query(Math.min(position.x, position.x + dx) - rx, Math.min(position.z, position.z + dz) - rz, Math.max(position.x, position.x + dx) + rx, Math.max(position.z, position.z + dz) + rz);
   // Height is resolved against the actual terrain/road support by the caller.
   // Ramp slabs therefore never act as the tall walls of their bounding boxes.
-  colliders = colliders.filter(box => !box.supportOnly && overlapsHeight(box, position.y ?? 0, position.bodyHeight ?? 1.8));
+  const height = hull ? hull.maxY - hull.minY : position.bodyHeight ?? 1.8;
+  colliders = colliders.filter(box => !box.supportOnly && overlapsHeight(box, position.y ?? 0, height));
   // A sub-step never exceeds the radius, so a push always returns the body to
   // the side of a wall it came from.
   const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.max(radius * 0.65, 0.2)));
-  const sx = dx / steps, sz = dz / steps, hits = (x, z) => colliders.some(b => circleHitsBox(x, z, radius, b));
+  const sx = dx / steps, sz = dz / steps;
+  const hits = (x, z) => colliders.some(b => hull ? carPush(x, z, hull, b) : circleHitsBox(x, z, radius, b));
   let collided = false;
+  // A descent beside a ledge can put the edge of the body in contact
+  // before the next horizontal step. Resolve that contact from the side
+  // the centre is on, before movement can carry it across a thin rail.
+  let touching = !hull && hits(position.x, position.z);
+  if (touching && !colliders.some(b => boxContainsPoint(position.x, position.z, b))) {
+    let { x, z } = position;
+    for (const box of colliders) {
+      const push = circlePush(x, z, radius, box);
+      if (push) { x += push.x; z += push.z; }
+    }
+    if (Math.abs(x) <= limit - radius && Math.abs(z) <= limit - radius &&
+        Math.hypot(x - position.x, z - position.z) <= radius + .001 && !hits(x, z)) {
+      position.x = x; position.z = z; collided = true; touching = false;
+    }
+  }
   // Already inside something (an arrival in a stopped car): never eject the
   // body through it; only a move that comes clear of everything is allowed.
-  if (hits(position.x, position.z)) {
+  if (touching) {
     for (let i = 0; i < steps; i++) {
       const nx = clamp(position.x + sx, -limit + radius, limit - radius), nz = clamp(position.z + sz, -limit + radius, limit - radius);
       if (!hits(nx, nz)) { position.x = nx; position.z = nz; } else collided = true;
@@ -142,28 +203,28 @@ export function moveWithCollisions(position, dx, dz, radius, colliders, limit = 
   }
   for (let i = 0; i < steps; i++) {
     const fromX = position.x, fromZ = position.z;
-    position.x = clamp(position.x + sx, -limit + radius, limit - radius); position.z = clamp(position.z + sz, -limit + radius, limit - radius);
+    position.x = clamp(position.x + sx, -limit + rx, limit - rx); position.z = clamp(position.z + sz, -limit + rz, limit - rz);
     // Push out of whatever the step ran into. Each push follows that surface's
     // own normal, so the body slides along walls, furniture and corners at any
     // angle rather than stopping where neither world axis is free.
     for (let pass = 0; pass < 4; pass++) {
       let pushed = false;
       for (const box of colliders) {
-        const push = circlePush(position.x, position.z, radius, box);
+        const push = hull ? carPush(position.x, position.z, hull, box) : circlePush(position.x, position.z, radius, box);
         if (push) { position.x += push.x; position.z += push.z; pushed = collided = true; }
       }
       if (!pushed) break;
     }
     // Wedged between pieces that push it back and forth: stay where it was.
     if (hits(position.x, position.z)) { position.x = fromX; position.z = fromZ; collided = true; }
-    if (Math.abs(position.x) >= limit - radius || Math.abs(position.z) >= limit - radius) collided = true;
+    if (Math.abs(position.x) >= limit - rx || Math.abs(position.z) >= limit - rz) collided = true;
   }
   return collided;
 }
 
 export function carCollider(car) {
-  const y = car.y ?? 0;
-  return orientedBox(car.x, car.z, 2.34, 4.74, car.yaw, y + 1.85, y, { walkable: false });
+  const y = car.y ?? 0, { halfWidth, halfLength, height } = vehicleDimensions(car);
+  return orientedBox(car.x, car.z, 2 * halfWidth, 2 * halfLength, car.yaw, y + height, y, { walkable: false });
 }
 
 export function findExitPosition(car, colliders, radius = 0.48, limit = Infinity) {

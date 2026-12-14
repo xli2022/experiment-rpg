@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { rightOf } from './network.js';
-import { orientedBox } from '../core/physics.js';
+import { blocksFootway, networkFor, rightOf } from './network.js';
+import { orientedBox, surfaceHeightAt } from '../core/physics.js';
+import { roadSlabDepth, SUPPORT_SLAB_DEPTH } from '../world/infrastructure-clearance.js';
+import { ROAD_SHOULDER } from '../world/world-scale.js';
 
 // Phased traffic signals: one phase per road direction, so streets that cross
 // never share a green. Every state is a pure function of the clock, so a
@@ -86,6 +88,43 @@ function glowTexture(size = 64) {
   return texture;
 }
 
+function signalBase(node, approach, right, plan) {
+  const { walk } = networkFor(plan);
+  // Prefer the drivers' kerb. At a skew junction the opposite kerb can be
+  // the only one clear of both the crosswalk and an intersecting street.
+  for (const side of [1, -1]) for (const offset of [.7, .35, 1.1, 1.5, 2.75, 3.2]) {
+    const kerb = side * (approach.width / 2 + offset);
+    for (let i = -1; i <= 16; i++) {
+      const along = approach.clear + i * .4;
+      const x = node.x + approach.dir.x * along - right.x * kerb;
+      const z = node.z + approach.dir.z * along - right.z * kerb;
+      const ground = plan.terrainHeight(x, z);
+      if (blocksFootway(walk, x, ground, z, .2, 5.4)) continue;
+      if (plan.roadIndex.near(x, z, .2).some(road => {
+        const y = surfaceHeightAt(x, z, { ...road, width: road.width + .4 });
+        return y !== null && y > ground - .4 && y < ground + 2.5;
+      })) continue;
+      const reach = kerb - approach.arriving[0].offset;
+      // Low bridges limit the height of the post and the whole arm, even
+      // where the base stands just outside the edge of the deck.
+      let height = 5.4;
+      const steps = Math.max(1, Math.ceil(Math.abs(reach)));
+      for (let k = 0; k <= steps; k++) {
+        const u = x + right.x * reach * k / steps, v = z + right.z * reach * k / steps;
+        for (const road of plan.roadIndex.near(u, v, ROAD_SHOULDER + .25)) {
+          const top = surfaceHeightAt(u, v, { ...road, width: road.width + 2 * ROAD_SHOULDER + .5 });
+          if (top !== null && top > ground + 1) height = Math.min(height, top - roadSlabDepth(road) - ground - .1);
+        }
+        for (const deck of plan.supportIndex.near(u, v, .25)) {
+          const top = surfaceHeightAt(u, v, deck);
+          if (top !== null && top > ground + 1) height = Math.min(height, top - SUPPORT_SLAB_DEPTH - ground - .1);
+        }
+      }
+      if (height >= 3.45) return { x, z, ground, height, reach, side };
+    }
+  }
+}
+
 /**
  * The signal poles of a junction, one per approach with arriving traffic: on
  * the drivers' kerb before the crossing, an arm out over their lane with a
@@ -98,34 +137,37 @@ export function signalPoles(node, plan) {
   const poles = [], list = node.approaches;
   if (node.kind === 'junction' && node.ground && node.signalized) for (const a of list) {
     if (!a.arriving.length) continue;
-    const r = rightOf(a.dir), yaw = Math.atan2(a.dir.x, a.dir.z), kerb = a.width / 2 + .7;
-    const x = node.x + a.dir.x * (a.clear - .4) - r.x * kerb, z = node.z + a.dir.z * (a.clear - .4) - r.z * kerb;
-    const ground = plan.terrainHeight(x, z), reach = kerb - a.arriving[0].offset;
-    const heads = [{ x: x + r.x * reach, z: z + r.z * reach, y: ground + 4.62, height: 1 }, { x: x + a.dir.x * .2, z: z + a.dir.z * .2, y: ground + 2.9, height: .82 }];
-    const walks = [], previous = list[(a.index + list.length - 1) % list.length];
-    for (const [crossing, side] of [[a, 1], [previous, -1]]) {
+    const r = rightOf(a.dir), yaw = Math.atan2(a.dir.x, a.dir.z), site = signalBase(node, a, r, plan);
+    if (!site) continue;
+    const { x, z, ground, height, reach, side: mountingSide } = site;
+    // The standard 1.02 m head becomes a compact head below low decks.
+    const armY = ground + height - .235, scale = Math.min(1, (armY - ground - .035 - 2.55) / 1.02);
+    const heads = [{ x: x + r.x * reach, z: z + r.z * reach, y: armY - .035 - .51 * scale, height: scale },
+      { x: x + a.dir.x * .2, z: z + a.dir.z * .2, y: ground + 2.9, height: .82 }];
+    const walks = [], adjacent = list[(a.index + list.length - mountingSide) % list.length];
+    for (const [crossing, side] of [[a, mountingSide], [adjacent, -mountingSide]]) {
       // The lamp faces the people waiting at the crossing's far end.
-      const cr = rightOf(crossing.dir), face = { x: cr.x * side, z: cr.z * side }, across = crossing.width / 2 + .4;
-      const end = { x: node.x + crossing.dir.x * crossing.crosswalk - face.x * across, z: node.z + crossing.dir.z * crossing.crosswalk - face.z * across };
-      if (Math.hypot(end.x - x, end.z - z) > WALK_REACH) continue;
+      const cr = rightOf(crossing.dir), across = side * (crossing.width / 2 + .4);
+      const cx = node.x + crossing.dir.x * crossing.crosswalk, cz = node.z + crossing.dir.z * crossing.crosswalk;
+      if (Math.hypot(cx - cr.x * across - x, cz - cr.z * across - z) > WALK_REACH) continue;
+      const dx = cx + cr.x * across - x, dz = cz + cr.z * across - z, distance = Math.hypot(dx, dz);
+      const face = { x: dx / distance, z: dz / distance };
       walks.push({ approach: crossing, x: x + face.x * .17, z: z + face.z * .17, y: ground + 2.2, yaw: Math.atan2(face.x, face.z), face });
     }
-    poles.push({ node, approach: a, x, z, ground, yaw, reach, heads, walks });
+    poles.push({ node, approach: a, x, z, ground, height, yaw, reach, armY, heads, walks });
   }
   node.poles = poles;
   return poles;
 }
 
-/**
- * The solid parts of a junction's signal poles within reach: each post, the
- * head on it and its walk lamps. The arm and the head overhead are out of reach.
- */
+/** The post, cantilever, both signal heads and the walk lamps. */
 export function signalColliders(node, plan) {
   if (node.poleColliders) return node.poleColliders;
   node.poleColliders = signalPoles(node, plan).flatMap(p => {
-    const id = `signal:${node.id}:${p.approach.index}`, solid = { kind: 'signal', walkable: false }, head = p.heads[1], half = .51 * head.height;
-    return [orientedBox(p.x, p.z, .26, .26, 0, p.ground + 5.4, p.ground, { id, ...solid }),
-      orientedBox(head.x, head.z, .36, .3, p.yaw, head.y + half, head.y - half, { id: `${id}:head`, ...solid }),
+    const id = `signal:${node.id}:${p.approach.index}`, solid = { kind: 'signal', walkable: false }, tip = p.heads[0];
+    return [orientedBox(p.x, p.z, .26, .26, 0, p.ground + p.height, p.ground, { id, ...solid }),
+      orientedBox((p.x + tip.x) / 2, (p.z + tip.z) / 2, Math.abs(p.reach), .09, p.yaw, p.armY + .045, p.armY - .045, { id: id + ':arm', ...solid }),
+      ...p.heads.map((h, i) => orientedBox(h.x, h.z, .36, .3, p.yaw, h.y + .51 * h.height, h.y - .51 * h.height, { id: id + (i ? ':head' : ':overhead'), ...solid })),
       ...p.walks.map((w, k) => orientedBox(w.x, w.z, .3, .14, w.yaw, w.y + .15, w.y - .15, { id: `${id}:walk:${k}`, ...solid }))];
   });
   return node.poleColliders;
@@ -134,8 +176,8 @@ export function signalColliders(node, plan) {
 /** A spatial source of signal pole colliders: `query(minX, minZ, maxX, maxZ)` returns those overlapping. */
 export function signalColliderSource(network, plan) {
   return (minX, minZ, maxX, maxZ) => {
-    // Kerbs clear a junction within 22 m, so its poles stand within 25 m of its centre.
-    const x = (minX + maxX) / 2, z = (minZ + maxZ) / 2, radius = Math.hypot(maxX - minX, maxZ - minZ) / 2 + 25;
+    // Include the kerb offset and the extra distance to a clear mounting spot.
+    const x = (minX + maxX) / 2, z = (minZ + maxZ) / 2, radius = Math.hypot(maxX - minX, maxZ - minZ) / 2 + 32;
     return network.nodesNear(x, z, radius).flatMap(node => signalColliders(node, plan))
       .filter(b => b.maxX >= minX && b.minX <= maxX && b.maxZ >= minZ && b.minZ <= maxZ);
   };
@@ -188,8 +230,8 @@ export function createSignalProps(scene, network, plan) {
       }
       for (const p of signalPoles(node, plan)) {
         if (arm >= 160) break;
-        put(poles, pole++, p.x, p.ground, p.z, p.yaw, 1, 5.4, 1);
-        put(arms, arm++, p.x, p.ground + 5.25, p.z, p.yaw - Math.PI, p.reach, 1, 1);
+        put(poles, pole++, p.x, p.ground, p.z, p.yaw, 1, p.height, 1);
+        put(arms, arm++, p.x, p.armY, p.z, p.yaw - (p.reach < 0 ? 0 : Math.PI), Math.abs(p.reach), 1, 1);
         const dir = p.approach.dir;
         for (const { x, z, y, height } of p.heads) {
           if (head >= 320) break;

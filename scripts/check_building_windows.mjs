@@ -123,6 +123,6 @@ try {
   const results = await page.evaluate(() => window.runWindowChecks());
   assert.deepEqual(errors, [], 'WebGL compilation and rendering must be error-free');
   await writeFile(new URL('results.json', output), JSON.stringify(results, null, 2));
-  console.log('Verified nonrepeating window lighting, dominant light levels, independent faces and stable reloads for all six facades and three footprints.');
+  console.log('Verified nonrepeating window lighting, dominant light levels, independent faces and stable reloads for all facades and three footprints.');
   console.log(JSON.stringify(results, null, 2));
 } finally { await browser.close(); }

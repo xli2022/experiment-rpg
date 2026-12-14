@@ -2,7 +2,26 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { WorldStream, ResolutionGovernor } from '../src/world/world-stream.js';
+import { WorldStream, ResolutionGovernor, WORLD_GEOMETRY } from '../src/world/world-stream.js';
+
+test('distant facade columns keep their silhouettes and restore their profiles without rebuilding instances', () => {
+  const stream = new WorldStream(new THREE.Scene()), mat = new THREE.MeshBasicMaterial();
+  const camera = new THREE.PerspectiveCamera(62, 1.6, .12, 760);
+  stream.add(mat, 2, 70, -12, .6, 140, .6, 0, 0xffffff, false, 'facadeFin');
+  stream.add(mat, 3, 55, -12, .4, 110, .4, 0, 0xffffff, true, 'facadePilaster');
+  const cell = stream.cell(0, -1);
+  stream.build(cell, 0); stream.build(cell, 1);
+  const [fin, column] = cell.groups.map(group => group.children[0]);
+  const visit = (z, detailed) => {
+    camera.position.set(2, 5, z);
+    stream.update(camera, camera.position, 0, true);
+    assert.equal(fin.geometry, detailed ? WORLD_GEOMETRY.facadeFin : WORLD_GEOMETRY.box);
+    assert.equal(column.geometry, detailed ? WORLD_GEOMETRY.facadePilaster : WORLD_GEOMETRY.box);
+  };
+  try {
+    visit(0, true); visit(39, true); visit(90, false); visit(39, false); visit(0, true);
+  } finally { stream.dispose(); mat.dispose(); }
+});
 
 test('streaming releases far instance buffers, preserves shared geometry, and rebuilds on return', () => {
   const scene = new THREE.Scene(), mat = new THREE.MeshBasicMaterial(), camera = new THREE.PerspectiveCamera(65, 1.6, .1, 700);

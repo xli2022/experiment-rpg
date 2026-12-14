@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VerticalMetropolis } from '../src/world/vertical-city.js';
-import { MASTER_DISTRICTS as DISTRICTS } from '../src/world/master-plan.js';
-import { terrainHeight } from '../src/world/master-plan.js';
+import { MASTER_DISTRICTS as DISTRICTS, terrainHeight } from '../src/world/master-plan.js';
 import { buildingDesign, buildingDetails, buildingEntrances, buildingVolumes } from '../src/world/building-design.js';
 import { interiorPlan, floorPlan, floorLights, floorOccupants, buildingUnits, levelY, levelCeiling, INTERIOR, sharedSegments } from '../src/world/interior-plan.js';
 import { polygonArea, pointInConvex, polygonFaces, clipConvex, insetConvex } from '../src/world/building-footprints.js';
@@ -13,7 +12,7 @@ import { circleHitsBox, moveWithCollisions, orientedBox, overlapsHeight, seededR
 const metropolis = new VerticalMetropolis();
 const blueprints = [...new Map(DISTRICTS.flatMap(d => metropolis.area(d.x - 70, d.z - 70, d.x + 70, d.z + 70))
   .flatMap(block => block.buildings).map(p => [p.id, p])).values()];
-const plans = blueprints.map(p => ({ p, plan: interiorPlan(p) })).filter(e => e.plan);
+const plans = blueprints.map(p => ({ p, plan: interiorPlan(p) }));
 const isConvex = poly => polygonFaces(poly).every(f => poly.every(q => (q.x - f.x) * f.nx + (q.z - f.z) * f.nz <= 1e-6));
 
 test('convex helpers clip, inset and contain counter-clockwise footprints', () => {
@@ -62,7 +61,7 @@ test('zones are convex, stay inside the walls and tile each floor', () => {
 });
 
 // Rooms connect through doors, open plans and the stair's open near edge.
-function reachable(plan, t) {
+function reachable(t) {
   const rooms = new Map(t.rooms.map(r => [r.id, r])), zoneRoom = new Map(t.zones.map(z => [z.id, z.room])), links = new Map(t.rooms.map(r => [r.id, new Set()]));
   const link = (a, b) => { links.get(a).add(b); links.get(b).add(a); };
   for (const d of t.doors) link(...d.rooms);
@@ -76,9 +75,15 @@ function reachable(plan, t) {
 
 test('every room can be reached from the street door or the stair landing', () => {
   for (const { plan } of plans) for (const t of plan.templates) {
-    assert.deepEqual(reachable(plan, t).map(r => r.kind), [], `${plan.id} level template ${t.level}`);
-    if (t.level === 0) assert.ok(t.perimeter.some(s => s.openings.some(o => o.entrance)), `${plan.id} has a street door`);
-    if (plan.core && t.level === 0) assert.ok(t.zones.some(z => z.kind === 'lobby' || z.kind === 'shop' || z.kind === 'office'));
+    assert.deepEqual(reachable(t).map(r => r.kind), [], `${plan.id} level template ${t.level}`);
+    if (t.level !== 0) continue;
+    for (const door of plan.entrances) {
+      const entry = t.perimeter.filter(s => s.openings.some(o => o.entrance === door.id));
+      const rooms = entry.map(s => t.zones.find(z => z.id === s.zone).kind);
+      const expected = plan.industrial ? 'hall' : plan.type === 'market' ? 'shop'
+        : plan.core ? 'lobby' : ['terrace', 'apartment'].includes(plan.type) ? 'living' : 'office';
+      assert.ok(rooms.includes(expected), `${plan.id} ${door.id} must open into a ${expected}`);
+    }
   }
 });
 

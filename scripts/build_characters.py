@@ -1,14 +1,14 @@
 """Build Afterlight's rigged characters. Run with Blender 4.5+ in background mode.
 
 Uses CC0 MakeHuman mesh, shape and weight data; see assets/characters/SOURCES.md.
-Outputs rigged player/crowd GLBs with authored CC0 motion, and an editable blend.
+Outputs a shared player/crowd GLB with authored CC0 motion, and an editable blend.
 """
 import bpy
 import json
 import math
 from pathlib import Path
 from collections import defaultdict
-from mathutils import Vector, Matrix
+from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'assets' / 'characters' / 'source'
@@ -426,14 +426,9 @@ print('CHARACTER_MESHES_CREATED', len(objects), flush=True)
 # Authored CC0 clips replace the earlier procedural poses and sine-wave gait.
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from retarget_animations import authored_motion
+from retarget_animations import authored_motion, motion_speeds
+from skinned_glb import finish_skin
 clips, motion_scale = authored_motion(ROOT, rig, objects)
-
-def reset_pose():
-    rig.animation_data.action = None
-    for pb in rig.pose.bones:
-        pb.matrix_basis = Matrix.Identity(4)
-    bpy.context.view_layer.update()
 
 def select_only(selected):
     bpy.ops.object.select_all(action='DESELECT')
@@ -448,48 +443,17 @@ bpy.context.view_layer.objects.active = objects[0]
 bpy.ops.object.join()
 hero = bpy.context.object
 hero.name = 'VexCharacter'
-objects = [hero]
 select_only([rig, hero])
 export_options = dict(export_format='GLB', use_selection=True, export_apply=False, export_yup=True, export_materials='EXPORT', export_cameras=False, export_lights=False, export_texcoords=True, export_normals=True)
 bpy.ops.export_scene.gltf(filepath=str(OUTPUT / 'vex.glb'), export_animations=True, export_animation_mode='ACTIONS', export_frame_range=False, export_skins=True, export_def_bones=True, **export_options)
 print('EXPORTED_PLAYER', flush=True)
 
-# Full-resolution skinned crowd: each pedestrian plays the original smooth
-# authored clips. The previous eight-pose morph/decimation path is retired.
-reset_pose()
-crowd = hero.copy()
-crowd.data = hero.data.copy()
-crowd.name = 'Citizen'
-bpy.context.collection.objects.link(crowd)
-hero.hide_render = True
-select_only([rig, crowd])
-bpy.ops.export_scene.gltf(filepath=str(OUTPUT / 'citizen.glb'), export_animations=True, export_animation_mode='ACTIONS', export_frame_range=False, export_skins=True, export_def_bones=True, **export_options)
-hero.hide_render = False
-print('EXPORTED_CROWD', flush=True)
-
-# Hair cards use a cutout in the browser to avoid transparent sorting artifacts.
-import struct
-for filename in ['vex.glb', 'citizen.glb']:
-    path = OUTPUT / filename
-    data = path.read_bytes()
-    json_length = struct.unpack_from('<I', data, 12)[0]
-    doc = json.loads(data[20:20 + json_length])
-    for mat in doc['materials']:
-        if mat['name'] == 'Hair':
-            mat['alphaMode'] = 'MASK'
-            mat['alphaCutoff'] = .38
-    encoded = json.dumps(doc, separators=(',', ':')).encode()
-    encoded += b' ' * (-len(encoded) % 4)
-    remainder = data[20 + json_length:]
-    path.write_bytes(struct.pack('<III', 0x46546c67, 2, 20 + len(encoded) + len(remainder)) + struct.pack('<II', len(encoded), 0x4e4f534a) + encoded + remainder)
-
-metadata = {'height': round(max(v.co.z for v in hero.data.vertices) - min(v.co.z for v in hero.data.vertices), 4), 'bones': len(bones), 'clips': [a.name for a in clips], 'hero_triangles': sum(len(p.vertices) - 2 for p in hero.data.polygons), 'crowd_triangles': sum(len(p.vertices) - 2 for p in crowd.data.polygons), 'animation_source': 'Quaternius Universal Animation Library Standard v3', 'motion_scale': motion_scale, 'motion_speeds': {'Walk': .975 * motion_scale, 'WalkFormal': .975 * motion_scale, 'Jog': (5 / (.9333333333333333)) * motion_scale, 'Run': 8.25 * motion_scale}}
-(OUTPUT / 'characters.json').write_text(json.dumps(metadata, indent=2))
-print('CHARACTER_STATS', json.dumps(metadata), flush=True)
+height = max(v.co.z for v in hero.data.vertices) - min(v.co.z for v in hero.data.vertices)
+_, triangles = finish_skin(OUTPUT / 'vex.glb', extras={
+    'height': round(height, 4), 'motionSpeeds': motion_speeds(motion_scale)})
+print('CHARACTER_STATS', triangles, 'triangles', len(bones), 'bones', len(clips), 'clips', flush=True)
 
 # A saved source file is useful for subsequent sculpting, material work and animation.
-crowd.hide_render = True
-crowd.hide_set(True)
 select_only([rig, hero])
 rig.animation_data.action = clips[0]
 bpy.context.scene.frame_set(1)

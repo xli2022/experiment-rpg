@@ -1,3 +1,4 @@
+import { buildingVolumes } from '../src/world/building-design.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -39,7 +40,7 @@ test('every generated building and landmark has a type-appropriate sign on its s
       assert.ok(Math.abs(distance - .38) < 1e-8, 'sign is attached just outside the actual wall perimeter');
       const mounted = faces.find(f => Math.hypot(lx - f.x - f.nx * .38, lz - f.z - f.nz * .38) < 1e-8);
       assert.ok(mounted && sign.w < (p.footprint === 'circle' ? p.w * .65 : mounted.width) && sign.h > 1, 'sign fits the frontage');
-      assert.ok(sign.y - sign.h / 2 > p.y + 4 && sign.y + sign.h / 2 < p.y + p.h, 'sign clears the entrance and roof');
+      assert.ok(sign.y - sign.h / 2 > p.y + 4 && sign.y + sign.h / 2 <= p.y + buildingVolumes(p)[0].h + 1e-8, p.id + ' sign fits below the first setback');
       if (['apartment', 'terrace'].includes(p.type)) assert.ok(sign.y + sign.h / 2 < p.y + 6.8, 'first balcony does not hide the residential nameplate');
       assert.ok(sign.uv.every(Number.isFinite) && sign.uv[0] >= 0 && sign.uv[1] >= 0 && sign.uv[0] + sign.uv[2] <= 1 && sign.uv[1] + sign.uv[3] <= 1);
     }

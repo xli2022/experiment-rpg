@@ -1,4 +1,5 @@
 import { wallPoint } from '../../world/facade-windows.js';
+import { circleHitsBox, overlapsHeight } from '../../core/physics.js';
 import { INTERIOR } from '../../world/interior-plan.js';
 import { resetFall } from './jump.js';
 
@@ -37,12 +38,26 @@ export function windowAhead(player, find, buildingId, yaw = player.yaw, reach = 
 }
 
 /** The vault through a window `hit`, or null when its sill or opening is out of reach. */
-export function planVault(player, hit) {
+export function planVault(player, hit, colliders = []) {
   const { p, pane } = hit, wall = pane.wall, floor = player.groundY ?? player.y;
   const sill = wall.bottom + pane.v0, top = wall.bottom + pane.v1;
   if (sill < floor - .3 || sill - floor > VAULT.maxSill || top - sill < VAULT.minOpening) return null;
   const c = Math.cos(p.yaw ?? 0), s = Math.sin(p.yaw ?? 0), world = local => ({ x: p.x + local.x * c + local.z * s, z: p.z - local.x * s + local.z * c });
-  const middle = (pane.s0 + pane.s1) / 2, inner = world(wallPoint(wall, middle, -INTERIOR.hull - .45)), outer = world(wallPoint(wall, middle, VAULT.clear));
+  // A projecting sign may cover only part of the window. Try the free
+  // portion of the same pane before committing to the vault animation.
+  const middle = (pane.s0 + pane.s1) / 2, room = Math.max(0, (pane.s1 - pane.s0) / 2 - .43);
+  const outside = colliders.filter(b => !b.interior && !b.supportOnly && b.id !== `building:${p.id}` && overlapsHeight(b, sill + .05));
+  const offsets = [0];
+  for (let i = 1; i <= Math.ceil(room / .1); i++) offsets.push(Math.min(room, i * .1), -Math.min(room, i * .1));
+  const clear = offsets.find(offset => {
+    for (const depth of [0, VAULT.clear / 2, VAULT.clear]) {
+      const q = world(wallPoint(wall, middle + offset, depth));
+      if (outside.some(b => circleHitsBox(q.x, q.z, .43, b))) return false;
+    }
+    return true;
+  });
+  if (clear === undefined) return null;
+  const inner = world(wallPoint(wall, middle + clear, -INTERIOR.hull - .45)), outer = world(wallPoint(wall, middle + clear, VAULT.clear));
   const nx = wall.normal.x * c + wall.normal.z * s, nz = -wall.normal.x * s + wall.normal.z * c;
   // Posed as a climb's final mantle: the climb animation reads phase and speed too.
   return {

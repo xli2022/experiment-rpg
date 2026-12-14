@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildNetwork } from './network.js';
+import { networkFor, samplePath } from './network.js';
 import { createSignalProps, signalColliderSource, signalState, walkState } from './signals.js';
 import { createVehicles, VEHICLE_PROFILES, TAKEOVER_HITS } from './vehicles.js';
 import { createPedestrians } from './pedestrians.js';
@@ -9,6 +9,7 @@ import { previewResidentAction, queueResidentLift } from './resident-actions.js'
 import { createResidentNavigation } from './resident-navigation.js';
 import { RESIDENT_SIT } from '../core/resident-behaviors.js';
 import { carCollider, clamp, seededRandom } from '../core/physics.js';
+import { vehicleDimensions } from '../core/vehicle-dimensions.js';
 
 export { buildNetwork } from './network.js';
 export { signalState, walkState } from './signals.js';
@@ -16,7 +17,6 @@ export { VEHICLE_PROFILES, TAKEOVER_HITS, IDM, idmAcceleration } from './vehicle
 export { populationFor } from './population.js';
 export { OCCUPANTS } from './occupants.js';
 
-const networks = new WeakMap();
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 /**
@@ -26,10 +26,9 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
  */
 export function createTraffic({ scene, world, assets, quality = 'high' }) {
   const plan = world.masterPlan;
-  if (!networks.has(plan)) networks.set(plan, buildNetwork(plan));
-  const network = networks.get(plan), random = seededRandom(49123);
+  const network = networkFor(plan), random = seededRandom(49123);
   const root = new THREE.Group(); root.name = 'Traffic';
-  const vehicles = createVehicles({ scene: root, network, plan, random });
+  const vehicles = createVehicles({ scene: root, random });
   let onFoot = true;
   const residentBodies = () => [...pedestrians.walkers, ...occupants.avatars.filter(p => p.occupant).map(p => p.occupant)];
   const residentNavigation = createResidentNavigation({ world, people: residentBodies, cars: () => [...vehicles.cars, ...vehicles.owned], onFoot: () => onFoot });
@@ -68,11 +67,15 @@ export function createTraffic({ scene, world, assets, quality = 'high' }) {
       if (d > profile.radius + 45 && (!seen || d > 420) || cars.length > target && !seen && d > 60 || (car.ended || car.stuck > 40) && !seen) vehicles.remove(car);
     }
     const gap = Math.max(14, population.carSpacing * .6);
-    for (let added = 0, attempt = 0; cars.length < target && added < (first ? target : 2) && attempt < 60 && edges.length; attempt++) {
-      const edge = edges[Math.floor(random() * edges.length)], lanes = [...edge.lanes.forward, ...edge.lanes.backward];
+    const foreground = first && camera ? network.edgesNear(player.x, player.z, 20) : [];
+    const tries = foreground.length ? 24 : 0;
+    for (let added = 0, attempt = 0; cars.length < target && added < (first ? target : 2) && attempt < 60 + tries && edges.length; attempt++) {
+      const prefer = added < 2 && attempt < tries, choices = prefer ? foreground : edges;
+      const edge = choices[Math.floor(random() * choices.length)], lanes = [...edge.lanes.forward, ...edge.lanes.backward];
       const lane = lanes[Math.floor(random() * lanes.length)], s = random() * lane.path.length;
-      const p = lane.path.points[Math.min(lane.path.points.length - 1, Math.floor(s / lane.path.length * (lane.path.points.length - 1)))];
+      const p = samplePath(lane.path, s);
       const d = dist(p, player);
+      if (prefer && (d > 68 || Math.abs(p.y - player.y) > 3 || !visible(p, camera))) continue;
       if (d < (first ? 30 : 55) || d > profile.radius - 10 || Math.abs(p.y - (player.y ?? 0)) > 45) continue;
       if (!first && visible(p, camera)) continue;
       if (cars.some(c => Math.abs(c.y - p.y) < 3 && dist(c, p) < gap) || owned.some(c => dist(c, p) < 10)) continue;
@@ -84,11 +87,11 @@ export function createTraffic({ scene, world, assets, quality = 'high' }) {
     }
   }
   function bodies(player, vehicle) {
-    const list = cars.map(car => ({ x: car.x, y: car.y, z: car.z, fx: -Math.sin(car.yaw), fz: -Math.cos(car.yaw), half: car.half, width: 1.1 * car.body.scale[0], speed: car.speed, ref: car, kind: 'car' }));
-    for (const car of owned) if (dist(car, player) < profile.radius + 20) {
-      list.push({ x: car.x, y: car.y, z: car.z, fx: -Math.sin(car.yaw), fz: -Math.cos(car.yaw), half: 2.4, width: 1.15, speed: Math.max(0, car.speed ?? 0), ref: car, kind: car === vehicle ? 'player' : 'car' });
-    }
-    return list;
+    return cars.concat(owned.filter(car => dist(car, player) < profile.radius + 20)).map(car => {
+      const { halfLength, halfWidth } = vehicleDimensions(car);
+      return { x: car.x, y: car.y, z: car.z, fx: -Math.sin(car.yaw), fz: -Math.cos(car.yaw), half: halfLength,
+        width: halfWidth, speed: Math.max(0, car.speed ?? 0), ref: car, kind: car === vehicle ? 'player' : 'car' };
+    });
   }
   function people(player, vehicle) {
     // Someone stepping onto or crossing a crosswalk claims more of the street ahead of cars.

@@ -43,26 +43,104 @@ function carShell(parent, sections, mat, bevel = .1) {
   const mesh = new THREE.Mesh(geometry, mat); parent.add(mesh); return mesh;
 }
 
-export function createCar(color = 0x9fb2a4) {
+const physicalCache = new Map();
+function physicalMaterial(key, options) {
+  if (!physicalCache.has(key)) physicalCache.set(key, new THREE.MeshPhysicalMaterial(options));
+  return physicalCache.get(key);
+}
+
+let carTemplate = null;
+export function setCarTemplate(scene) { carTemplate = scene ?? null; }
+export function clearCarTemplate() { carTemplate = null; }
+
+function createCarFromTemplate(color) {
   const root = new THREE.Group(); root.name = 'Archer GT';
-  const paint = material(color, 0, 0, .43, .55);
-  const dark = material(0x101c27, 0, 0, .7, .32);
-  const trim = material(0x546877, 0, 0, .42, .72);
-  const glass = material(0x081b28, 0x0b3441, .22, .24, .65);
+  const paint = physicalMaterial(`paint-${color}`, {
+    color, roughness: .16, metalness: .56, clearcoat: 1, clearcoatRoughness: .06, envMapIntensity: 1.45,
+  });
+  const dark = material(0x101c27, 0, 0, .55, .38);
+  const trim = material(0x647888, 0, 0, .24, .88);
+  const glass = physicalMaterial('car-glass-translucent', {
+    color: 0x071522, emissive: 0x081e2c, emissiveIntensity: .14,
+    roughness: .06, metalness: .18, clearcoat: 1, clearcoatRoughness: .04, envMapIntensity: 1.5,
+    transparent: true, opacity: .74, side: THREE.DoubleSide, depthWrite: false,
+  });
+  const headlight = material(0xcefff3, 0x83e3db, 2.3);
+  const tail = material(0xff4a63, 0xff1438, 2.2);
+  const accent = material(0x6de6df, 0x1aaeb9, 1.5);
+  const rubber = material(0x0a1118, 0, 0, .92, 0);
+  const byName = {
+    Paint: paint, DarkTrim: dark, AlloyTrim: trim, Glass: glass,
+    Headlight: headlight, Taillight: tail, AccentGlow: accent, Rubber: rubber,
+  };
+
+  const wheels = [];
+  const wheelByName = new Map();
+  for (const child of carTemplate.children) {
+    if (child.isMesh) {
+      const mat = byName[child.material?.name] ?? dark;
+      const mesh = new THREE.Mesh(child.geometry.clone(), mat);
+      mesh.name = child.name;
+      mesh.castShadow = mesh.receiveShadow = true;
+      root.add(mesh);
+    } else if (child.name?.startsWith('Wheel')) {
+      const wheel = new THREE.Group();
+      wheel.name = child.name;
+      wheel.position.copy(child.position);
+      for (const partMesh of child.children) {
+        if (!partMesh.isMesh) continue;
+        const mat = byName[partMesh.material?.name] ?? dark;
+        const mesh = new THREE.Mesh(partMesh.geometry.clone(), mat);
+        mesh.name = partMesh.name;
+        mesh.castShadow = mesh.receiveShadow = true;
+        wheel.add(mesh);
+      }
+      root.add(wheel);
+      wheelByName.set(child.name, wheel);
+    }
+  }
+  for (const name of ['WheelFL', 'WheelFR', 'WheelRL', 'WheelRR']) {
+    if (wheelByName.has(name)) wheels.push(wheelByName.get(name));
+  }
+  if (!wheels.length) wheels.push(...wheelByName.values());
+  return { root, wheels };
+}
+
+export function createCar(color = 0x2258a8) {
+  if (carTemplate) return createCarFromTemplate(color);
+  const root = new THREE.Group(); root.name = 'Archer GT';
+  const paint = physicalMaterial(`paint-${color}`, {
+    color, roughness: .16, metalness: .56, clearcoat: 1, clearcoatRoughness: .06, envMapIntensity: 1.45,
+  });
+  const dark = material(0x101c27, 0, 0, .55, .38);
+  const trim = material(0x647888, 0, 0, .24, .88);
+  const glass = physicalMaterial('car-glass', {
+    color: 0x071522, emissive: 0x081e2c, emissiveIntensity: .18,
+    roughness: .06, metalness: .2, clearcoat: 1, clearcoatRoughness: .04, envMapIntensity: 1.5,
+  });
   const cyan = material(0x6de6df, 0x1aaeb9, 1.5);
   const headlight = material(0xcefff3, 0x83e3db, 2.3);
-  const tail = material(0xff526b, 0xff173e, 2.1);
-  const rubber = material(0x0a1118, 0, 0, .94, 0);
+  const tail = material(0xff4a63, 0xff1438, 2.2);
+  const rubber = material(0x0a1118, 0, 0, .92, 0);
 
-  carShell(root, [[-2.34, .96, .4, .62], [-1.65, 1.12, .4, .72], [1.7, 1.12, .4, .72], [2.34, 1.01, .4, .64]], dark);
-  carShell(root, [[-2.3, .99, .59, .86], [-1.75, 1.1, .59, 1.02], [-.98, 1.08, .59, 1.12], [.76, 1.1, .59, 1.14], [1.72, 1.1, .59, 1.04], [2.3, 1.01, .59, .96]], paint);
+  // Even if the GLB cannot load, cut the arches into the silhouette so
+  // the tyres can spin and steer without passing through a solid chassis.
+  const sections = [[-2.30, .99, .28, .86]];
+  for (const axle of [-1.43, 1.48]) {
+    sections.push([axle - .57, 1.065, .28, 1.02]);
+    for (let i = -5; i <= 5; i++) {
+      const a = i * Math.PI / 10, z = axle + .55 * Math.sin(a);
+      sections.push([z, 1.08 + .025 * Math.cos(a), .40 + .55 * Math.cos(a), 1.08 + .04 * Math.cos(a)]);
+    }
+    sections.push([axle + .57, 1.065, .28, 1.02]);
+  }
+  sections.push([2.28, 1.01, .28, .96]);
+  carShell(root, sections, paint, .045);
+  part(root, [1.06, .58, 4.5], [0, .55, 0], dark);
   // A continuous smoked canopy and sloping roof replace the old upright cabin.
   carShell(root, [[-1.03, .94, 1.07, 1.12], [-.3, .84, 1.07, 1.67], [.62, .81, 1.07, 1.63], [1.39, .94, 1.03, 1.09]], glass, .055);
   carShell(root, [[-.26, .8, 1.645, 1.695], [.57, .77, 1.61, 1.66]], paint, .035);
-  // Inset hood, battery-deck louvers and a narrow dorsal stripe.
-  carShell(root, [[-2.02, .55, .948, .967], [-1.75, .575, 1.029, 1.048], [-1.14, .63, 1.095, 1.114]], dark, .025);
   part(root, [.085, .014, .65], [0, 1.687, .04], dark).rotation.x = .042;
-  for (let i = 0; i < 5; i++) part(root, [1.35, .04, .08], [0, 1.093 - i * .012, 1.47 + i * .12], dark);
 
   const brace = (a, b, width, mat) => {
     const start = new THREE.Vector3(...a), end = new THREE.Vector3(...b), delta = end.clone().sub(start);
@@ -73,47 +151,46 @@ export function createCar(color = 0x9fb2a4) {
     brace([side * .94, 1.12, -1.02], [side * .83, 1.67, -.3], .048, trim);
     brace([side * .8, 1.62, .62], [side * .93, 1.09, 1.38], .055, paint);
     brace([side * .87, 1.12, .17], [side * .82, 1.65, .17], .043, dark);
-    part(root, [.025, .25, 1.78], [side * 1.107, .79, .04], dark);
-    part(root, [.025, .035, 1.78], [side * 1.124, .66, .04], cyan);
-    part(root, [.035, .045, .3], [side * 1.114, .995, .27], trim);
-    part(root, [.1, .095, .23], [side * 1.09, 1.14, -.88], dark);
-    part(root, [.012, .028, .1], [side * 1.146, 1.14, -.91], cyan);
-    for (let i = 0; i < 3; i++) part(root, [.025, .12, .055], [side * 1.115, .93, .92 + i * .12], dark).rotation.x = -.3;
-    for (const z of [-1.43, 1.48]) {
-      const arch = new THREE.Mesh(new THREE.TorusGeometry(.5, .075, 4, 10, Math.PI), paint);
-      arch.rotation.y = Math.PI / 2; arch.position.set(side * 1.065, .46, z); root.add(arch);
-    }
-    // Split front optics and a six-segment rear signature stay legible without flooding the road.
-    part(root, [.83, .13, .045], [side * .535, .77, -2.306], dark);
-    part(root, [.73, .044, .018], [side * .55, .805, -2.335], headlight).rotation.z = side * -.055;
-    for (let i = 0; i < 3; i++) part(root, [.205, .055, .025], [side * (.31 + i * .255), .86, 2.313], tail);
-    part(root, [.045, .18, .13], [side * .72, 1.125, 1.99], trim);
+    part(root, [.06, .14, 1.6], [side * 1.063, .34, .02], dark);
+    part(root, [.022, .022, 1.52], [side * 1.093, .34, .02], cyan);
+    part(root, [.035, .035, .23], [side * 1.066, .91, .27], trim);
+    part(root, [.27, .06, .07], [side * .976, 1.125, -.84], dark);
+    part(root, [.12, .095, .20], [side * 1.09, 1.16, -.85], paint);
+    part(root, [.76, .115, .045], [side * .55, .764, -2.30], dark);
+    part(root, [.65, .03, .014], [side * .563, .788, -2.326], headlight);
+    part(root, [.76, .16, .045], [side * .55, .816, 2.295], dark);
+    for (let i = 0; i < 3; i++) part(root, [.713, .021, .014], [side * .552, .769 + i * .047, 2.321], tail);
+    part(root, [.045, .25, .13], [side * .72, 1.1, 1.99], trim);
   }
-  part(root, [.12, .07, .03], [0, .79, -2.328], cyan);
-  part(root, [1.43, .15, .035], [0, .545, -2.348], dark);
+  part(root, [.12, .07, .03], [0, .79, -2.31], cyan);
+  part(root, [1.43, .15, .035], [0, .545, -2.31], dark);
   for (const x of [-.51, -.17, .17, .51]) part(root, [.07, .115, .055], [x, .545, -2.341], trim);
-  part(root, [2.08, .055, .23], [0, 1.23, 1.99], dark);
-  part(root, [1.74, .021, .018], [0, 1.245, 2.11], tail);
-  part(root, [1.78, .18, .08], [0, .5, 2.32], dark);
-  for (const x of [-.66, -.22, .22, .66]) part(root, [.045, .2, .2], [x, .47, 2.24], trim);
-  part(root, [.43, .11, .035], [0, .72, 2.322], dark);
-  part(root, [.22, .021, .014], [0, .72, 2.347], cyan);
+  part(root, [2.08, .055, .23], [0, 1.23, 2.02], dark);
+  part(root, [1.566, .018, .012], [0, 1.235, 2.14], tail);
+  part(root, [1.78, .22, .08], [0, .51, 2.313], dark);
+  part(root, [1.56, .026, .024], [0, .635, 2.332], tail);
+  for (const x of [-.66, -.33, 0, .33, .66]) part(root, [.04, .21, .21], [x, .48, 2.24], trim);
+  part(root, [.43, .11, .035], [0, .72, 2.293], dark);
+  part(root, [.22, .021, .014], [0, .72, 2.314], cyan);
   mergeParts(root);
 
+  const rimAccent = material(0x4bc9c4, 0x168b96, .65);
   const wheels = [], tyreGeom = new THREE.CylinderGeometry(.44, .44, .27, 20);
   const hubGeom = new THREE.CylinderGeometry(.35, .35, .278, 20);
   for (const side of [-1, 1]) for (const z of [-1.43, 1.48]) {
-    const wheel = new THREE.Group(); wheel.name = `Wheel ${side} ${z}`; wheel.position.set(side, .46, z);
+    const wheel = new THREE.Group(); wheel.name = `Wheel ${side} ${z}`; wheel.position.set(side * .957, .401, z);
     const tyre = new THREE.Mesh(tyreGeom, rubber); tyre.rotation.z = Math.PI / 2; wheel.add(tyre);
     const hub = new THREE.Mesh(hubGeom, dark); hub.rotation.z = Math.PI / 2; wheel.add(hub);
     for (let i = 0; i < 6; i++) {
       const angle = i * Math.PI / 3;
-      const blade = part(wheel, [.026, .105, .32], [side * .151, Math.sin(angle) * .155, Math.cos(angle) * .155], trim);
-      blade.rotation.x = -angle + .3;
+      const blade = part(wheel, [.022, .059, .265], [side * .151, Math.sin(angle) * .204, Math.cos(angle) * .204], trim);
+      blade.rotation.x = -angle + .15;
     }
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(.335, .017, 4, 20), cyan);
-    rim.rotation.y = Math.PI / 2; rim.position.x = side * .15; wheel.add(rim);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(.105, .105, .31, 6), trim); cap.rotation.z = Math.PI / 2; wheel.add(cap);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(.345, .022, 6, 20), trim);
+    rim.rotation.y = Math.PI / 2; rim.position.x = side * .148; wheel.add(rim);
+    const accentRing = new THREE.Mesh(new THREE.TorusGeometry(.295, .009, 4, 20), rimAccent);
+    accentRing.rotation.y = Math.PI / 2; accentRing.position.x = side * .146; wheel.add(accentRing);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(.105, .105, .34, 6), trim); cap.rotation.z = Math.PI / 2; wheel.add(cap);
     root.add(wheel); wheels.push(wheel); mergeParts(wheel);
   }
   return { root, wheels };

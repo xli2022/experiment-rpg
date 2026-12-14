@@ -69,6 +69,7 @@ export class HUD {
     }
     if (performance.now() > this.notificationUntil) n.notification.classList.add('hidden');
     const district = this.world.districtAt(player.x, player.z).name.toUpperCase();
+    n.district.classList.toggle('interior', !!player.interior?.inside);
     n.district.textContent = player.interior?.inside ? interiorLabel(player.interior) : district; n['map-district'].textContent = district;
   }
   waypoint(camera, objective, player, vector, active) {
@@ -88,7 +89,7 @@ export class HUD {
     const ctx = expanded ? this.full : this.map, w = ctx.canvas.width, h = ctx.canvas.height;
     const view = this.world.mapView;
     if (expanded) constrainMapView(view, ctx.canvas);
-    const scale = expanded ? Math.min(w, h) / view.span : 2.1;
+    const scale = expanded ? Math.min(w, h) / view.span : 1.52;
     const cx = expanded ? view.x : player.x, cz = expanded ? view.z : player.z;
     const point = (x, z) => [w / 2 + (x - cx) * scale, h / 2 + (z - cz) * scale];
     this.drawBaseMap(ctx, w, h, cx, cz, scale, expanded);
@@ -113,7 +114,8 @@ export class HUD {
     }
     const [px, py] = point(player.x, player.z);
     ctx.save(); ctx.translate(px, py); ctx.rotate(-yaw); ctx.fillStyle = '#dcff8720'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, expanded ? 32 : 48, -Math.PI * .7, -Math.PI * .3); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#dfff85'; ctx.strokeStyle = '#263d2b'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(6.5, 7); ctx.lineTo(0, 3); ctx.lineTo(-6.5, 7); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+    if (!expanded) ctx.scale(1.65, 1.65);
+    ctx.fillStyle = '#e2ff71'; ctx.strokeStyle = '#10202a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(6.5, 7); ctx.lineTo(0, 3); ctx.lineTo(-6.5, 7); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
     if (expanded) {
       const districts = this.world.districts;
       ctx.font = '600 10px Barlow, Arial'; ctx.fillStyle = '#b5cbcc'; ctx.textAlign = 'center';
@@ -137,10 +139,11 @@ export class HUD {
       c.moveTo(...point(coastExtent, -coastExtent));
       for (let shore = -coastExtent; shore <= coastExtent; shore += 120 * CITY_SCALE) c.lineTo(...point(coastX(shore), shore));
       c.lineTo(...point(coastExtent, coastExtent)); c.closePath(); c.fill();
-      const segments = this.world.roadIndex.query(x - rx, z - rz, x + rx, z + rz);
+      const segments = this.world.masterPlan.roadIndex.query(x - rx, z - rz, x + rx, z + rz);
       for (const layer of ['local', 'secondary', 'primary', 'expressway', 'ramp', 'pedestrian']) {
         const minimumWidth = { expressway: 2, primary: 1.7, secondary: .85, local: .35 }[layer] ?? .65;
-        c.strokeStyle = { local: '#344e59', secondary: '#6b9bc0', primary: '#b375a4', expressway: '#f18c65', ramp: '#e6ad79', pedestrian: '#7ad8c5' }[layer];
+        c.strokeStyle = expanded ? { local: '#344e59', secondary: '#6b9bc0', primary: '#b375a4', expressway: '#f18c65', ramp: '#e6ad79', pedestrian: '#7ad8c5' }[layer]
+          : { local: '#48616b', secondary: '#63808b', primary: '#96a9a7', expressway: '#e5b882', ramp: '#ca9a6b', pedestrian: '#70d0bf' }[layer];
         const widths = new Map();
         for (const s of segments) {
           const roadClass = s.road?.class ?? s.class;
@@ -172,16 +175,15 @@ export class HUD {
       }
       if (rx < 1500 && rz < 1500) {
         const blocks = this.world.metropolis.area(x - rx, z - rz, x + rx, z + rz);
-        for (const f of [...(this.world.plan.features ?? []), ...blocks.flatMap(b => b.features ?? [])]) {
+        for (const block of blocks) for (const f of block.features) {
           const [px, py] = point(f.x, f.z);
           c.fillStyle = f.type === 'garden' ? '#376455' : f.type === 'court' ? '#38626b' : '#685d50';
           const width = (f.w ?? 40) * scale, depth = (f.d ?? 40) * scale;
           if (f.shape === 'circle') { c.beginPath(); c.ellipse(px, py, width / 2, depth / 2, 0, 0, Math.PI * 2); c.fill(); }
           else c.fillRect(px - width / 2, py - depth / 2, width, depth);
         }
-        const buildings = this.world.mapInfo.concat(blocks.flatMap(b => b.buildings));
         c.fillStyle = '#1f3944'; c.strokeStyle = '#3e5861'; c.lineWidth = .7;
-        for (const b of buildings) {
+        for (const block of blocks) for (const b of block.buildings) {
           if (Math.abs(b.x - x) > rx + 40 || Math.abs(b.z - z) > rz + 40) continue;
           const [px, py] = point(b.x, b.z); c.save(); c.translate(px, py); c.rotate(-(b.yaw ?? 0));
           c.beginPath();
