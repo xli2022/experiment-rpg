@@ -114,6 +114,7 @@ export async function createGame({ canvas, modes }) {
     for (const car of [...owned]) removeDrivableCar(car);
     const [instance, instanceHost] = [mode, host];
     mode = definition = host = null; state.started = false;
+    audio.update(0, false);
     teardown(instance, instanceHost);
     if (toPicker) {
       ui.close(); input.setEnabled(false); document.body.classList.remove('playing');
@@ -240,6 +241,9 @@ export async function createGame({ canvas, modes }) {
     try { storage.setItem('afterlight.atmosphere', atmospherePreset); } catch { /* Session-only fallback. */ }
     const weather = $('weather-status');
     if (weather && state?.weatherText) weather.textContent = state.weatherText;
+    shadows.setDirection(world.atmosphere.sunDirection);
+    post?.setAtmosphere?.(world.atmosphere.state, world.atmosphere.sunDirection);
+    traffic?.setAtmosphere?.(world.atmosphere.state);
     shadows.invalidate();
   }
   function setQuality(value) {
@@ -248,6 +252,7 @@ export async function createGame({ canvas, modes }) {
     shadows.setQuality(quality); traffic.setQuality(quality);
     if (quality === 'high' && !post) {
       post = createPostProcessing(renderer, scene, camera);
+      post.setAtmosphere?.(world.atmosphere.state, world.atmosphere.sunDirection);
     } else if (quality === 'low' && post) {
       post.dispose(); post = null;
     }
@@ -511,7 +516,6 @@ export async function createGame({ canvas, modes }) {
       }
       player.x = driving.x; player.y = driving.y; player.z = driving.z; player.yaw = driving.yaw; player.groundY = floor;
       if (Math.abs(look.x) < .001 && Math.abs(driving.speed) > 1.8) cameraYaw += angleDelta(cameraYaw, driving.yaw) * (1 - Math.exp(-2.1 * dt));
-      audio.update(driving.speed, !state.paused);
     } else {
       const amount = Math.hypot(axes.x, axes.y);
       // Indoors stays at a jog so stairs keep their footing at low frame rates.
@@ -543,7 +547,7 @@ export async function createGame({ canvas, modes }) {
       }
       updateInterior();
       player.climbCandidate = player.climb ? null : findClimbFace(player, climbColliders());
-      updateCharacter(dt); audio.update(0, false);
+      updateCharacter(dt);
       if (input.firing) weapon.fire();
       nearestCar = findNearestCar();
     }
@@ -609,14 +613,22 @@ export async function createGame({ canvas, modes }) {
     const updateStart = performance.now();
     const rawDt = (now - lastFrame) / 1000; const dt = Math.min(Math.max(rawDt, .001), .05); lastFrame = now;
     fps = damp(fps, Math.min(144, 1 / Math.max(rawDt, .001)), 2, dt);
-    if (!state.paused) {
+    const advance = !state.paused;
+    if (advance) {
       state.time += dt;
-      traffic.update(dt, { player, vehicle: driving, camera, range: RENDER_PROFILES[quality].actors });
+      traffic.update(dt, { player, vehicle: driving, camera, range: RENDER_PROFILES[quality].actors, deferVehicleSync: true });
       if (state.started) updatePlayer(dt); else updateCharacter(dt);
       updateCamera(dt); weapon.update(dt); effects.update(dt, state.time);
       if (mode) mode.update?.(dt, { now: now / 1000, time: state.time, player, driving, camera });
     }
     world.update({ camera, focus: player, interior: player.interior, now: now / 1000, dt, paused: state.paused, driving: !!driving, residents: traffic.residentTravelers() });
+    if (state.started && !state.paused && audio.context) {
+      const height = player.y - terrainHeight(player.x, player.z);
+      audio.update(driving?.speed ?? 0, !!driving, {
+        dt, time: state.time, player, cars: traffic.cars, yaw: cameraYaw, height,
+        wet: world.atmosphere.state.rain, grass: height < .4 && world.shade.isGrass(player.x, player.z),
+      });
+    }
     // People inside stand only on the floors standing after this update.
     traffic.occupants.update(state.paused ? 0 : dt, { player, camera, floors: world.interiors.floors(), time: state.time });
     residents.update(player, camera);
@@ -631,6 +643,9 @@ export async function createGame({ canvas, modes }) {
       if (car.root.visible && !car.root.parent) scene.add(car.root);
       if (!car.root.visible && car.root.parent) scene.remove(car.root);
     }
+    // The player's car moves after the traffic simulation. Project the light
+    // pools and tyre spray once all cars have their final pose and visibility.
+    if (advance) traffic.syncVehicles();
     updateContactShadows();
     shadows.update(now / 1000, player, state.paused, world.stream.stats.builds);
     const goal = state.started ? mode?.objective?.() ?? null : null;
@@ -717,6 +732,7 @@ export async function createGame({ canvas, modes }) {
     character = createCharacter(assets.player); scene.add(character.root);
     parachute = createParachute(); character.root.add(parachute.root);
     traffic = createTraffic({ scene, world, assets });
+    traffic.setAtmosphere?.(world.atmosphere.state);
     const actors = [character.root, ...traffic.pedestrians.people.map(p => p.root), ...traffic.occupants.avatars.map(p => p.root)];
     const wardrobe = new Set();
     for (const root of actors) root.traverse(mesh => {
@@ -728,6 +744,7 @@ export async function createGame({ canvas, modes }) {
       world.interiors.actors.patch(material);
     }
     shadows = createShadows(renderer, scene, world.atmosphere.moon, { dynamicRoots: [traffic.root, ...actors] });
+    shadows.setDirection(world.atmosphere.sunDirection);
     contactShadows = createContactShadows(scene);
     effects = createEffects(scene);
     hud = new HUD(world);
@@ -769,7 +786,7 @@ export async function createGame({ canvas, modes }) {
     renderer.compile(scene, camera);
     $('loading').style.opacity = '0'; setTimeout(() => $('loading').classList.add('hidden'), 500);
     lastFrame = performance.now(); frame(lastFrame);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) { mode?.onMenu?.(); voice.stop(); } });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { mode?.onMenu?.(); voice.stop(); audio.update(0, false); } });
     window.addEventListener('pagehide', () => { residents.finish({ commit: false, focus: false }); mode?.onMenu?.(); voice.stop(); save(); if (animationId) cancelAnimationFrame(animationId); });
     window.addEventListener('pageshow', event => { if (event.persisted) { lastFrame = performance.now(); frame(lastFrame); } });
   }

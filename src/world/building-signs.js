@@ -122,8 +122,17 @@ export function createBuildingSignMaterial() {
   atlas.minFilter = THREE.LinearMipmapLinearFilter; atlas.magFilter = THREE.LinearFilter; atlas.generateMipmaps = true; atlas.anisotropy = 4;
   const material = new THREE.MeshBasicMaterial({ map: atlas, toneMapped: false }); material.name = 'building-signs';
   material.onBeforeCompile = shader => {
-    shader.vertexShader = `attribute vec4 instanceUvRect;\n${shader.vertexShader}`.replace('#include <uv_vertex>', `#include <uv_vertex>\n vMapUv = instanceUvRect.xy + vMapUv * instanceUvRect.zw;`);
+    shader.vertexShader = `attribute vec4 instanceUvRect;\nvarying vec2 vSignUv;\nvarying vec3 vSignViewPos;\n${shader.vertexShader}`
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\n vSignUv = uv;\n vMapUv = instanceUvRect.xy + vMapUv * instanceUvRect.zw;`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n vSignViewPos = mvPosition.xyz;`);
+    shader.fragmentShader = `varying vec2 vSignUv;\nvarying vec3 vSignViewPos;\n${shader.fragmentShader}`
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        vec2 sEdge = min(vSignUv, 1.0 - vSignUv);
+        float sBezel = smoothstep(0.0, 0.03, sEdge.x) * smoothstep(0.0, 0.045, sEdge.y);
+        vec3 sNorm = normalize(cross(dFdx(vSignViewPos), dFdy(vSignViewPos)) + vec3(0.0, 0.0, 1e-5));
+        float sNdotV = clamp(abs(dot(sNorm, normalize(-vSignViewPos))), 0.0, 1.0);
+        diffuseColor.rgb = diffuseColor.rgb * (0.80 + 0.20 * sBezel) + vec3(0.11, 0.14, 0.18) * pow(1.0 - sNdotV, 4.0);`);
   };
-  material.customProgramCacheKey = () => 'building-sign-atlas-v1';
+  material.customProgramCacheKey = () => 'building-sign-atlas-v2';
   return material;
 }

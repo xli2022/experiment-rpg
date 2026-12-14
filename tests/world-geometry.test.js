@@ -100,6 +100,20 @@ test('roadside lamps stand clear of every building and of the walk in front of e
   assert.deepEqual([...new Set(blocking)], []);
 });
 
+test('shop awnings clear entrance canopies, including offset office portals', () => {
+  const scenery = blocks.flatMap(b => b.colliders);
+  const portals = new SpatialGrid(scenery.filter(c => c.kind === 'canopyModernFrame' || c.kind === 'canopyAwning'));
+  const outline = c => footprintVertices('rectangle', c.w, c.d).map(q => toWorld(c, q.x, q.z));
+  const awnings = scenery.filter(c => c.kind === 'awning');
+  assert.ok(portals.size && awnings.length);
+  for (const awning of awnings) {
+    for (const portal of portals.query(awning.minX, awning.minZ, awning.maxX, awning.maxZ)) {
+      if (portal.minY >= awning.maxY || portal.maxY <= awning.minY) continue;
+      assert.equal(overlap(outline(awning), outline(portal)), 0, awning.id + ' overlaps ' + portal.id);
+    }
+  }
+});
+
 test('rooftop fixtures and balconies are solid and usable before streaming', () => {
   const seen = new Set();
   for (const block of blocks) {
@@ -180,6 +194,14 @@ test('every solid street prop has a matching collision at its rendered elevation
       } else if (p.kind === 'bollard') {
         assert.equal(base.walkable, false);
         assert.deepEqual([base.w, base.d, base.maxY], [p.w, p.w, p.y + p.h]);
+      } else if (['bench', 'trough', 'bin'].includes(p.kind)) {
+        assert.deepEqual([base.w, base.d, base.maxY], [p.w, p.d, p.y + p.h]);
+        if (p.kind === 'bench') {
+          const back = colliders.get(p.id + ':back');
+          assert.equal(back.minY, base.maxY);
+          assert.equal(back.maxY, p.y + .91);
+          assert.ok(Math.abs(Math.hypot(p.x - back.x, p.z - back.z) - .26) < 1e-6);
+        }
       } else {
         assert.equal(p.kind, 'cargo');
         assert.equal(p, base);
@@ -189,6 +211,7 @@ test('every solid street prop has a matching collision at its rendered elevation
     }
   }
   assert.ok([...ids].some(id => id.startsWith('bollard:')));
+  for (const kind of ['bench', 'trough', 'bin']) assert.ok([...ids].some(id => id.endsWith(':' + kind)));
 });
 
 test('pedestrian paths keep clear of lamp posts, railings and other solids', () => {

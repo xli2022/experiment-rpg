@@ -4,7 +4,7 @@ import { boxCoordinates } from '../core/physics.js';
 import { BUILDING_SIGN_CATALOG } from './building-signs.js';
 import { footprintFrontage, footprintVertices, polygonFaces } from './building-footprints.js';
 import { infrastructureIntersections } from './infrastructure-clearance.js';
-import { paneMetres } from './facade-windows.js';
+import { facadeGrid, paneMetres } from './facade-grid.js';
 
 // The poster atlas is shared across the city. Server-side geometry audits use the
 // same material and instance attributes without requiring an Image element.
@@ -64,17 +64,55 @@ export function entranceUV(tile, blade = false) {
     [(x+135)/2048, 1-(y+117)/1024, 370/2048, 90/1024];
 }
 
+// Continue the stripe pattern around the front
+// hem in model space so the fabric lines up across all the bevels.
+export function canvasMaterial() {
+  const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: .92 });
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = 'varying float vPleat;\n' + shader.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPleat = position.x * 11.0;');
+    shader.fragmentShader = 'varying float vPleat;\n' + shader.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float band = abs(fract(vPleat * .5 + .5) - .5);
+        float seam = smoothstep(.23, .26, band);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.89,.76,.55), seam * .86);`);
+  };
+  return material;
+}
+
 export function streetMaterials() {
   const manager = typeof document === 'undefined' ? null : new THREE.LoadingManager();
   const ready = manager ? new Promise(resolve => { manager.onLoad = resolve; }) : Promise.resolve();
   const advert = new THREE.MeshBasicMaterial({ map: streetAtlas('eastpoint-ads', manager) });
-  advert.onBeforeCompile = shader => {
-    shader.vertexShader = 'attribute vec4 instanceUvRect;\n' + shader.vertexShader.replace('#include <uv_vertex>', `
-      #include <uv_vertex>
-      vMapUv = instanceUvRect.xy + uv * instanceUvRect.zw;`);
+  const lightboxShader = (isAdvert) => shader => {
+    shader.vertexShader = 'attribute vec4 instanceUvRect;\nvarying vec2 vPanelUv;\nvarying vec3 vSignViewPos;\n' + shader.vertexShader
+      .replace('#include <uv_vertex>', `
+        #include <uv_vertex>
+        vPanelUv = uv;
+        vMapUv = instanceUvRect.xy + uv * instanceUvRect.zw;`)
+      .replace('#include <project_vertex>', `
+        #include <project_vertex>
+        vSignViewPos = mvPosition.xyz;`);
+    shader.fragmentShader = 'varying vec2 vPanelUv;\nvarying vec3 vSignViewPos;\n' + shader.fragmentShader
+      .replace('#include <map_fragment>', `
+        #include <map_fragment>
+        // Recessed architectural lightbox bezel shadow + subtle protective glass Fresnel sheen
+        vec2 edgeD = min(vPanelUv, 1.0 - vPanelUv);
+        float bezel = smoothstep(0.0, 0.032, edgeD.x) * smoothstep(0.0, 0.025, edgeD.y);
+        vec2 pxFoot = fwidth(vPanelUv);
+        float ledFade = 1.0 - smoothstep(0.002, 0.012, max(pxFoot.x, pxFoot.y));
+        float scan = ${isAdvert ? '0.94 + 0.06 * sin(vPanelUv.y * 520.0)' : '0.96 + 0.04 * sin(vPanelUv.y * 180.0)'};
+        diffuseColor.rgb *= mix(1.0, scan, ledFade * 0.65) * (0.76 + 0.24 * bezel);
+        vec3 sNorm = normalize(cross(dFdx(vSignViewPos), dFdy(vSignViewPos)) + vec3(0.0, 0.0, 1e-5));
+        float ndotv = clamp(abs(dot(sNorm, normalize(-vSignViewPos))), 0.0, 1.0);
+        float glassRim = pow(1.0 - ndotv, 4.0);
+        diffuseColor.rgb += vec3(0.16, 0.20, 0.24) * glassRim;`);
   };
+  advert.onBeforeCompile = lightboxShader(true);
+  advert.customProgramCacheKey = () => 'street-advert-lightbox-v2';
   const lettering = new THREE.MeshBasicMaterial({ map: entranceAtlas() });
-  lettering.onBeforeCompile = advert.onBeforeCompile;
+  lettering.onBeforeCompile = lightboxShader(false);
+  lettering.customProgramCacheKey = () => 'street-lettering-lightbox-v2';
   return { advert, lettering, ready };
 }
 
@@ -117,16 +155,34 @@ export function festoon(a, b, { metal, glow }, add, lights) {
 // thin strips of trim stay attached to those surfaces.
 export function dressFrontage(p, design, base, details, infrastructure, { materials = {}, add, lights, solid }) {
   if (p.type === 'factory' || p.type === 'warehouse') return;
-  const { metal, glow, advert, stone, lettering, foliage } = materials;
+  const { metal, glow, advert, stone, lettering, foliage, canvas } = materials;
   const faces = polygonFaces(footprintVertices(p.footprint, p.w, p.d));
   const front = footprintFrontage(p);
   const seed = hash(p.id + ':display');
-  const accent = design.archetype % 2 ? brass : 0x71858a;
   const residential = p.type === 'apartment' || p.type === 'terrace';
   const light = residential ? 0xffc67e : Number.parseInt(p.sign.color.slice(1), 16);
   const entrances = buildingEntrances(p, design);
-  const sill = paneMetres(design.surface)[2];
+  const sill = paneMetres(design.surface)[2], [across, depthBays] = facadeGrid(base, design);
   const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
+
+  // 5 distinct ground-floor architectural frontage themes so neighboring streetscapes never look stamped from one template
+  const frontTheme = ((design.podiumStyle ?? 0) + (seed % 3)) % 5;
+  const themeConfigs = [
+    // 0: Classical warm limestone cornice & antique brass gallery
+    { mat: stone, fascia: 0xc4baa8, pier: 0xb8afa0, accent: 0xb88f5a, h: .36, streetDepth: 1.25, sideDepth: .44, strip: false, sideBelt: true, planter: 0x7e766b, soffitA: 0x9c6e4b, soffitB: 0x80573a },
+    // 1: Modern brushed silver-steel corporate canopy
+    { mat: metal, fascia: 0x808e96, pier: 0x45525a, accent: 0x3b4850, h: .28, streetDepth: 1.40, sideDepth: .40, strip: false, sideBelt: false, planter: 0x4a5458, soffitA: 0x5c6970, soffitB: 0x4b565c },
+    // 2: Warm bronze & terracotta boutique / café frontage
+    { mat: metal, fascia: 0x544034, pier: 0x4a3a30, accent: 0xc2935e, h: .38, streetDepth: 1.45, sideDepth: .52, strip: true, sideBelt: true, planter: 0x7a5c4c, soffitA: 0xa26946, soffitB: 0x7f5138 },
+    // 3: Afterlight dark-slate neo-urban marquee (signature accent on ~20% of buildings)
+    { mat: metal, fascia: seed % 2 ? 0x283440 : 0x32373e, pier: 0x2e343c, accent: design.archetype % 2 ? brass : 0x71858a, h: .42, streetDepth: 1.45, sideDepth: .56, strip: true, sideBelt: true, planter: 0x343838, soffitA: 0x9e6549, soffitB: 0x79503d },
+    // 4: Minimalist sculpted precast concrete lintel & open stone piers
+    { mat: stone, fascia: 0xa8aaa4, pier: 0x8e928e, accent: 0x434c52, h: .30, streetDepth: 1.15, sideDepth: .34, strip: false, sideBelt: false, planter: 0x626664, soffitA: 0x88847c, soffitB: 0x706d66 },
+  ];
+  const theme = themeConfigs[frontTheme];
+  const accent = theme.accent;
+  const frameCasing = frontTheme === 0 || frontTheme === 4 ? 0x3e444a : theme.pier;
+
   for (const [index, face] of faces.entries()) {
     if (face.nz < -.5) continue;
     const yaw = p.yaw + Math.atan2(face.nx, face.nz), nx = Math.sin(yaw), nz = Math.cos(yaw);
@@ -140,27 +196,30 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
     };
     const span = face.width, street = face.nz > .7;
     const width = span + (p.footprint === 'circle' ? .38 : .12);
-    const depth = street ? 1.45 : .56;
-    part(metal, 0, depth * .45, 3.92, width, .42, depth, casing, 'marquee');
-    part(metal, 0, depth * .96, 4.08, width, .09, .08, accent);
-    part(glow, 0, depth * .92, 3.74, span * .94, .035, .09, light);
+    const depth = street ? theme.streetDepth : theme.sideDepth;
+    part(theme.mat, 0, depth * .45, 3.92, width, theme.h, depth, theme.fascia, 'marquee');
+    part(metal, 0, depth * .96, 3.92 + theme.h * .38, width, .08, .08, accent);
+    if (theme.strip && (street || frontTheme === 3)) {
+      part(glow, 0, depth * .92, 3.92 - theme.h * .42, span * .94, .035, .09, light);
+    }
     // Recessed downlights along the covered walk, including side streets.
     const count = Math.floor(span / 3.6);
     for (let i=0; i<count; i++) {
       const u = span * ((i + .5) / count - .5);
-      part(glow, u, depth * .61, 3.663, .215, .023, .145, 0xffdcac);
+      part(glow, u, depth * .61, 3.92 - theme.h * .58, .215, .023, .145, 0xffdcac);
       lights?.push({ ...at(u,depth * .8), y:p.y, radius:3.45, power:.48, tint:light });
     }
     if (street && span > 6) {
       for (let j = 0; j < 6; j++) {
-        part(metal, 0, .19 + j * .19, 3.705, span - .12, .07, .145, j % 2 ? 0x9e6549 : 0x79503d);
+        part(metal, 0, .18 + j * (depth * .125), 3.92 - theme.h * .50, span - .12, .06, .135, j % 2 ? theme.soffitA : theme.soffitB);
       }
     }
-    if (base.h > 8) {
-      part(metal, 0, .05, 7.22, width, .28, .36, design.trim);
+    if (base.h > 8 && (street || theme.sideBelt)) {
+      part(frontTheme === 0 || frontTheme === 4 ? stone : metal, 0, .05, 7.22, width, .28, .36,
+        frontTheme === 0 || frontTheme === 4 ? theme.fascia : design.trim);
       part(metal, 0, .22, 7.07, span, .055, .08, accent);
     }
-    // Fine vertical reveals at ground level, aligned with the 2.7 m
+    // Fine vertical reveals at ground level, aligned with the fitted
     // facade grid. Leave the entire door and shop portal unobstructed.
     if (p.footprint === 'rectangle') {
       // Low planting along the side plinths. Stay inside the built stone
@@ -169,22 +228,43 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
         const beds = Math.floor(span/4.4);
         for (let i=0;i<beds;i++) {
           const u = span*((i+.5)/beds-.5), width = span/beds-.77;
-          part(stone,u,.205,.152,width,.304,.39,0x343838, 'flower-box');
+          part(stone,u,.205,.152,width,.304,.39,theme.planter, 'flower-box');
           part(metal,u,.216,.30,width+.025,.058,.414,accent);
           const pos = at(u,.28);
           const variation = (i + seed) % 3;
           const height = Math.min(.87, sill - .28) * (.81 + .15 * variation);
           add?.(foliage,pos.x,p.y+.343,pos.z,width-.07,height,.406,yaw,[0x8fa890,0xc5b584,0x8cbca9][variation],true,'terraceGarden');
-          part(glow,u,.405,.078,width-.11,.02,.02,light);
+          if (theme.strip) part(glow,u,.405,.078,width-.11,.02,.02,light);
         }
       }
-      for (let i = 2.7; i < span - .8; i += 2.7) {
-        const u = i - span * .5;
+      const columns = street ? across : depthBays;
+      // Group shop bays beneath short canvas shades. The door canopy,
+      // projecting lantern, wall lamps and corner posts have their own space.
+      if (p.type !== 'civic' && (p.type === 'market' || seed % 5 < 3)) {
+        const bay = span / columns, group = bay < 3.5 ? 2 : 1;
+        // An office portal can sit well to either side of the centreline.
+        const canopy = street && details.find(part => part.shape.startsWith('canopy'));
+        const dye = [0x155f55, 0xb14731, 0x334666, 0x963741, 0x49735e, 0xce8228][seed % 6];
+        for (let i = 0; i < columns; i += group) {
+          const run = Math.min(group, columns - i), w = run * bay - .56;
+          const u = (i + run * .5) * bay - span * .5;
+          if (w < 1.9 || (street && (Math.abs(u) - w / 2 < Math.max(3, span * .23)
+              || p.type === 'terrace' || p.type === 'market' || entrances.length > 1))) continue;
+          if (canopy && Math.abs(u - canopy.x) < (w + canopy.w) / 2 + .08) continue;
+          const pos = at(u,.71), y = p.y + 3.18;
+          if (infrastructureIntersections({ ...pos, y, w, h: 1, d: 1.48, yaw }, infrastructure, .12).length) continue;
+          add?.(canvas,pos.x,y,pos.z,w,1,1.48,yaw,dye,true,'canopyCanvas');
+          solid?.('awning',pos.x,y,pos.z,w,.90,1.48,yaw);
+          part(metal, u, 1.41, 3.00, w + .03, .055, .055, brass);
+        }
+      }
+      for (let column = 1; column < columns; column++) {
+        const u = span * (column / columns - .5);
         if (street && Math.abs(u) < span * .35) continue;
-        part(metal, u, .07, 1.84, .16, 3.68, .22, casing);
+        part(frontTheme === 0 || frontTheme === 4 ? stone : metal, u, .07, 1.84, .16, 3.68, .22, theme.pier);
         part(metal, u, .19, 1.84, .06, 3.62, .045, accent);
-        if (!street && i < span - 1.35 && Math.round(i/2.7)%2 === 1) {
-          part(metal,u,.237,2.12,.23,1.39,.16,casing);
+        if (!street && column % 2 === 1) {
+          part(metal,u,.237,2.12,.23,1.39,.16,frameCasing);
           part(glow,u,.323,2.12,.087,1.24,.022,light);
           for (const end of [-1,1]) part(metal,u,.24,2.12+end*.653,.235,.054,.21,brass);
           lights?.push({ ...at(u,.46),y:p.y,tint:light,power:.54,radius:2.5 });
@@ -196,9 +276,9 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
     }
     if (p.footprint !== 'circle' || index % 2 === 0) {
       const end = span * .5 - .22;
-      part(stone, end, .1, 1.84, .43, 3.68, .48, casing, 'column');
+      part(stone, end, .1, 1.84, .43, 3.68, .48, theme.pier, 'column');
       part(metal, end, .35, 1.84, .14, 3.64, .07, accent);
-      part(metal, end, .14, .26, .58, .52, .57, design.trim);
+      part(frontTheme === 0 || frontTheme === 4 ? stone : metal, end, .14, .26, .58, .52, .57, design.trim);
     }
     // Front and oblique corner faces get different silhouettes. A double
     // sided projecting sign reads along the pavement in both directions.
@@ -209,10 +289,10 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
         const w = Math.min(door.width + 1.16, span / entrances.length - .14);
         if (w < 1.6) continue;
         const pos = at(u, 1.48);
-        part(metal,u,1.405,3.86,w,.65,.225,casing, 'entrance-sign');
+        part(metal,u,1.405,3.86,w,.65,.225,frameCasing, 'entrance-sign');
         for (const sign of [-1,1]) {
           part(metal,u,1.522,3.86+sign*.29,w,.046,.06,accent);
-          part(metal,u+sign*(door.width/2+.11),.26,1.69,.18,3.38,.5,casing, 'door-frame');
+          part(metal,u+sign*(door.width/2+.11),.26,1.69,.18,3.38,.5,frameCasing, 'door-frame');
           part(glow,u+sign*(door.width/2+.11),.522,1.66,.038,3.12,.032,light);
         }
         add?.(lettering,pos.x+nx*.044,p.y+3.86,pos.z+nz*.044,Math.min(w-.12,2.2),.518,1,yaw,undefined,true,'plane',0,0,entranceUV(p.sign.tile));
@@ -221,7 +301,7 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
         if (span > 6 && entrances.length === 1) {
           const offset = u + (u > 0 ? -1 : 1) * 1.99, ctr = at(offset,.91);
           part(metal,offset,.91,3.53,.067,.32,.063,brass);
-          part(metal,offset,.91,3.03,.15,.82,.82,casing, 'lantern');
+          part(metal,offset,.91,3.03,.15,.82,.82,frameCasing, 'lantern');
           for (const sign of [-1,1]) {
             part(glow,offset,.91+sign*.403,3.03,.16,.74,.023,light);
             add?.(lettering,ctr.x+sign*nz*.079,p.y+3.03,ctr.z-sign*nx*.079,.75,.75,1,
@@ -236,7 +316,7 @@ export function dressFrontage(p, design, base, details, infrastructure, { materi
       const bed = Math.min(4.6, span * .18);
       for (const sign of [-1,1]) {
         const along = sign * (span*.5 - bed*.5 - .35);
-        part(metal,along,.995,4.195,bed,.22,.56,casing, 'marquee-bed');
+        part(frontTheme === 0 || frontTheme === 4 ? stone : metal,along,.995,4.195,bed,.22,.56,theme.planter, 'marquee-bed');
         part(metal,along,1.273,4.26,bed,.038,.034,brass);
         const pos = at(along,1.11);
         add?.(foliage,pos.x,p.y+4.29,pos.z,bed,.83,.95,yaw,0xc6e8a3,true,'terraceGarden');

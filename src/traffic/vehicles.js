@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { createCar } from './car-model.js';
+import { createTyreSpray } from './tyre-spray.js';
 import { samplePath, curvatureAhead } from './network.js';
 import { signalState } from './signals.js';
 import { clamp, seededRandom } from '../core/physics.js';
-import { BODIES, TYRE_RADIUS, vehicleDimensions } from '../core/vehicle-dimensions.js';
+import { BODIES, TYRE_RADIUS, vehicleBody, vehicleDimensions } from '../core/vehicle-dimensions.js';
 export { BODIES };
 
 // Car agents on the lane graph. Longitudinal control is the Intelligent Driver
@@ -55,6 +56,55 @@ function fleetMeshes(scene) {
     mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false; root.add(mesh); return mesh;
   };
   const brakes = lampMesh(new THREE.Color(3.4, .18, .25), MAX_CARS * 3), indicators = lampMesh(new THREE.Color(3, 1.25, .1), MAX_CARS * 4);
+
+  // Twin headlight road projection cones & crimson taillight pools for dusk & night realism.
+  function beamTexture(isHeadlight) {
+    const size = 64, data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size * 2 - 1; // -1..1 across car width
+      const v = (y + 0.5) / size; // 0 = near bumper, 1 = far end of beam
+      let a = 0;
+      if (isHeadlight) {
+        // Two overlapping tapered headlight fans projecting forward (toward v=1)
+        const spread = 0.24 + v * 0.58;
+        const left = Math.exp(-Math.pow((u + 0.26 + v * 0.14) / spread, 2) * 3.4);
+        const right = Math.exp(-Math.pow((u - 0.26 - v * 0.14) / spread, 2) * 3.4);
+        const along = Math.pow(Math.max(0, 1 - v), 1.65) * Math.min(1, v * 7.5);
+        a = Math.min(1, (left + right) * along);
+      } else {
+        // Soft twin red taillight glow behind rear bumper
+        const spread = 0.36 + v * 0.42;
+        const glow = Math.exp(-Math.pow(u / spread, 2) * 2.2) * Math.pow(Math.max(0, 1 - v), 1.9) * Math.min(1, v * 6.0);
+        a = Math.min(1, glow);
+      }
+      const at = (y * size + x) * 4;
+      if (isHeadlight) { data[at] = 228; data[at + 1] = 244; data[at + 2] = 255; }
+      else { data[at] = 255; data[at + 1] = 44; data[at + 2] = 64; }
+      data[at + 3] = Math.round(a * 255);
+    }
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const headBeamTex = beamTexture(true), tailBeamTex = beamTexture(false);
+  const headBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff, map: headBeamTex, transparent: true, opacity: 0.0,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3,
+  });
+  const tailBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff, map: tailBeamTex, transparent: true, opacity: 0.0,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3,
+  });
+  const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const headBeams = new THREE.InstancedMesh(beamGeo, headBeamMat, MAX_CARS + 8);
+  const tailBeams = new THREE.InstancedMesh(beamGeo, tailBeamMat, MAX_CARS + 8);
+  for (const bm of [headBeams, tailBeams]) {
+    bm.count = 0; bm.frustumCulled = false; bm.castShadow = bm.receiveShadow = false; root.add(bm);
+  }
+  const spray = createTyreSpray(root, MAX_CARS + 8);
+  let lightLevel = 0, raining = false;
   const BRAKE_LAMPS = [[-.552, .816, 2.331, .711, .031], [.552, .816, 2.331, .711, .031], [0, 1.235, 2.149, 1.54, .022]];
   const indicatorPair = side => [[side * .802, .788, -2.336, .16, .037], [side * .823, .863, 2.332, .162, .032]];
   const INDICATORS = { left: indicatorPair(-1), right: indicatorPair(1) };
@@ -66,13 +116,28 @@ function fleetMeshes(scene) {
     local.compose(position.set(x * s[0], y * s[1], z * s[2]), orientation.identity(), scale.set(w * s[0], h * s[1], 1));
     mesh.setMatrixAt(index, pose.multiplyMatrices(body, local));
   };
+  function projectLights(car, s, index) {
+    // Keep the same bumper offsets when a car transfers to the player.
+    local.compose(position.set(0, .06, -2.3 * s[2] - 4.4), orientation.identity(), scale.set(5.4 * s[0], 1, 9.2));
+    headBeams.setMatrixAt(index, pose.multiplyMatrices(body, local));
+    local.compose(position.set(0, .055, 2.3 * s[2] + 1.55), orientation.setFromEuler(euler.set(0, Math.PI, 0)),
+      scale.set(3.4 * s[0] * (car.brake ? 1.25 : 1), 1, car.brake ? 3.8 : 2.9));
+    tailBeams.setMatrixAt(index, pose.multiplyMatrices(body, local));
+  }
   return {
     root,
-    sync(cars, time) {
-      let brake = 0, indicator = 0;
+    setAtmosphere(state) {
+      raining = !!state?.rain;
+      lightLevel = state?.id === 'night' ? 1.0 : state?.id === 'dusk' ? 0.45 : 0.0;
+      headBeamMat.opacity = lightLevel * 0.62;
+      tailBeamMat.opacity = lightLevel * 0.48;
+    },
+    sync(cars, time, extraCars = []) {
+      let brake = 0, indicator = 0, beamIdx = 0;
       for (const [i, car] of cars.entries()) {
         const { scale: s, wheelScale } = car.body;
         body.compose(position.set(car.x, car.y + .04, car.z), orientation.setFromEuler(euler.set(car.pitch, car.yaw, car.roll, 'YXZ')), unit);
+        if (raining) spray.add(car, body, time);
         shape.makeScale(...s);
         for (const piece of pieces) {
           if (piece.wheel) {
@@ -86,18 +151,34 @@ function fleetMeshes(scene) {
         }
         if (car.brake) for (const spec of BRAKE_LAMPS) lamp(brakes, brake++, spec, s);
         if (car.signal && (time + car.id * .13) % .8 < .45) for (const spec of INDICATORS[car.signal]) lamp(indicators, indicator++, spec, s);
+        if (lightLevel && beamIdx < MAX_CARS + 8) projectLights(car, s, beamIdx++);
+      }
+      if (lightLevel || raining) {
+        for (const car of extraCars) {
+          if (!car.root?.visible) continue;
+          body.compose(position.set(car.x, car.y + .04, car.z), car.root.quaternion, unit);
+          if (raining) spray.add(car, body, time);
+          if (lightLevel && beamIdx < MAX_CARS + 8) projectLights(car, vehicleBody(car).scale, beamIdx++);
+        }
       }
       for (const piece of pieces) {
         piece.mesh.count = cars.length; piece.mesh.instanceMatrix.needsUpdate = true;
         if (piece.mesh.instanceColor) piece.mesh.instanceColor.needsUpdate = true;
       }
+      spray.flush();
       brakes.count = brake; indicators.count = indicator;
+      headBeams.count = tailBeams.count = beamIdx;
+      headBeams.visible = tailBeams.visible = beamIdx > 0;
       brakes.instanceMatrix.needsUpdate = indicators.instanceMatrix.needsUpdate = true;
+      headBeams.instanceMatrix.needsUpdate = tailBeams.instanceMatrix.needsUpdate = true;
     },
     dispose() {
       scene.remove(root);
       for (const { mesh } of pieces) mesh.dispose();
       for (const mesh of [brakes, indicators]) { mesh.geometry.dispose(); mesh.material.dispose(); mesh.dispose(); }
+      beamGeo.dispose(); headBeamTex.dispose(); tailBeamTex.dispose(); headBeamMat.dispose(); tailBeamMat.dispose();
+      headBeams.dispose(); tailBeams.dispose();
+      spray.dispose();
       // Car geometry and materials are cached by the model and shared with acquired cars.
     },
   };
@@ -429,7 +510,8 @@ export function createVehicles({ scene, random = seededRandom(49123) }) {
       if (index < 0) return;
       releaseAll(car); cars.splice(index, 1);
     },
-    sync(time) { fleet.sync(cars, time); },
+    sync(time) { fleet.sync(cars, time, owned); },
+    setAtmosphere(state) { fleet.setAtmosphere(state); },
     clear() { for (const car of [...cars]) releaseAll(car); cars.length = 0; occupants.clear(); },
     /** A complete drivable model of a traffic car, posed where it stands. */
     drivable(car) {

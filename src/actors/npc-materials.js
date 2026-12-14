@@ -13,7 +13,7 @@ const color = value => ({ value: new THREE.Color(value) });
 export function npcClothMaterial(source, profile) {
   const jacket = source.name === 'Jacket', fashion = profile.fashion;
   const material = source.clone(); material.color.set(jacket ? profile.jacket : profile.trousers);
-  material.roughness = fashion ? (jacket ? Math.max(.46, fashion.roughness) : .67) : .9;
+  material.roughness = fashion ? (jacket ? Math.max(.46, fashion.roughness) : .67) : .88;
   material.metalness = fashion && jacket ? Math.min(.04, fashion.metalness) : 0;
   material.roughnessMap = npcSurfaceTextures('cloth').roughnessMap;
   material.onBeforeCompile = shader => {
@@ -41,10 +41,15 @@ export function npcClothMaterial(source, profile) {
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.016, 0.022, 0.031), npcBootMask);
     `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', 'vec3 npcSmoothNormal = normal;\n#include <normal_fragment_maps>\nnormal = normalize(mix(normal, npcSmoothNormal, npcSkinMask));');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.65, npcSkinMask);\nroughnessFactor = mix(roughnessFactor, 0.48, npcBootMask);');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.56, npcSkinMask);\nroughnessFactor = mix(roughnessFactor, 0.44, npcBootMask);');
     shader.fragmentShader = shader.fragmentShader.replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - npcSkinMask;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      // Soft cotton/wool micro-fiber grazing sheen
+      float _clothNdotV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+      float _clothSheen = pow(1.0 - _clothNdotV, 3.0) * 0.20 * (1.0 - npcSkinMask) * (1.0 - npcBootMask);
+      reflectedLight.indirectDiffuse += (diffuseColor.rgb * 0.7 + vec3(0.04)) * _clothSheen;`);
   };
-  material.customProgramCacheKey = () => 'afterlight-npc-fashion-v2';
+  material.customProgramCacheKey = () => 'afterlight-npc-fashion-v3';
   return material;
 }
 
@@ -53,9 +58,9 @@ export function npcSkinMaterial(source, profile) {
   // A complexion is applied once. Multiplying a painted brown skin map by a
   // second brown tint previously crushed darker complexions under city light.
   const pores = npcSurfaceTextures('skin');
-  material.roughness = .74; material.metalness = 0;
+  material.roughness = .58; material.metalness = 0;
   material.roughnessMap = pores.roughnessMap;
-  if (!material.normalMap) { material.normalMap = pores.normalMap; material.normalScale.set(.25, .25); }
+  if (!material.normalMap) { material.normalMap = pores.normalMap; material.normalScale.set(.22, .22); }
   material.onBeforeCompile = shader => {
     bindPosition(shader, { npcLip: color(profile.makeup?.lips ?? profile.skin), npcLipStrength: { value: profile.makeup?.strength ?? 0 }, npcLiner: { value: profile.makeup?.liner ?? 0 }, npcScar: { value: profile.scar ? 1 : 0 },
       npcFaceAnchor: { value: new THREE.Vector3(profile.faceAnchor?.xScale ?? 1, profile.faceAnchor?.y ?? 0, profile.faceAnchor?.z ?? 0) } },
@@ -75,8 +80,15 @@ export function npcSkinMaterial(source, profile) {
       float scarMask = (1.0 - smoothstep(0.0008, 0.0024, abs(facePoint.x - scarX))) * smoothstep(1.747, 1.762, facePoint.y) * (1.0 - smoothstep(1.823, 1.836, facePoint.y)) * faceFront * npcScar;
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.35 + vec3(0.018, 0.006, 0.004), scarMask * 0.75);
     `);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.48, lipMask);');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.42, lipMask);');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      // Physically-inspired warm epidermal subsurface scattering & soft velvet rim
+      float _skinNdotV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+      float _skinFuzz = pow(max(1.0 - _skinNdotV, 1e-4), 2.8);
+      float _litLuma = dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.299, 0.587, 0.114));
+      vec3 _sssTint = vec3(0.95, 0.36, 0.22) * diffuseColor.rgb;
+      reflectedLight.indirectDiffuse += _sssTint * (0.14 * _litLuma + 0.22 * _skinFuzz * (0.25 + _litLuma));`);
   };
-  material.customProgramCacheKey = () => 'afterlight-npc-face-finish-v2';
+  material.customProgramCacheKey = () => 'afterlight-npc-face-finish-v3';
   return material;
 }

@@ -12,16 +12,19 @@ await writeFile(new URL('harness.html', output), `<!doctype html>
 <html><head><link rel="icon" href="/favicon.svg"></head><body><script type="module">
 import * as THREE from 'three';
 import { createFacadeMaterial, facadeUV, FACADE_STYLES } from '/src/world/building-materials.js';
+import { BAY_PATTERNS, facadeGrid, FACADE_BAY, FACADE_STOREY, paneMetres } from '/src/world/facade-grid.js';
 import { WorldStream } from '/src/world/world-stream.js';
 
 window.runWindowChecks = () => {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const columns = 32, floors = 96, width = columns * 10, height = floors * 10;
-  const w = columns * 2.7, h = floors * 3.6, seed = 1234567;
+  const w = columns * FACADE_BAY, h = floors * FACADE_STOREY, seed = 1234567;
   const scene = new THREE.Scene(), stream = new WorldStream(scene), material = createFacadeMaterial();
   // With no scene lights, readback measures only window emission, independently
   // of wall colors, lighting, fog, bloom and exposure in the playable city.
-  material.emissiveIntensity = 1;
+  // Amplify the signal in the 8-bit target to count even dimmed rooms
+  // behind blinds. The dark atlas bank emits exactly zero.
+  material.emissiveIntensity = 200;
   const renderer = new THREE.WebGLRenderer({ antialias: false });
   renderer.setSize(width, height); renderer.setClearColor(0x000000); document.body.append(renderer.domElement);
   const target = new THREE.WebGLRenderTarget(width, height);
@@ -30,6 +33,13 @@ window.runWindowChecks = () => {
   stream.add(material, 0, 0, 0, w, h, w, 0, 0xffffff, false, 'box', cell, 0, 0, facadeUV(0), seed);
   stream.build(cell, 0);
   let lastPixels;
+  // Sample the opening on either side of a potential sash or transom.
+  const emitting = (x, y, radius = 1) => {
+    for (let row = y - 1; row <= y + 1; row++) for (let col = x - radius; col <= x + radius; col++) {
+      if (lastPixels[(row * width + col) * 4] > 10) return 1;
+    }
+    return 0;
+  };
   const sample = (style = 0, state = 'dark', randomSeed = seed, face = 0, sectionY = 0) => {
     const mesh = cell.groups[0].children[0];
     mesh.geometry.attributes.instanceUvRect.array.set(facadeUV(style, state));
@@ -46,7 +56,7 @@ window.runWindowChecks = () => {
     lastPixels = pixels;
     return Array.from({ length: columns * floors }, (_, i) => {
       const x = (i % columns) * 10 + 4, y = Math.floor(i / columns) * 10 + 5;
-      return pixels[(y * width + x) * 4] > 10 ? 1 : 0;
+      return emitting(x, y);
     });
   };
   const difference = (a, b) => a.reduce((count, value, i) => count + (value !== b[i]), 0) / a.length;
@@ -75,9 +85,31 @@ window.runWindowChecks = () => {
       check(difference(dark, sample(style)) === 0, 'Chunk eviction must not reshuffle windows');
       results.push({ style: FACADE_STYLES[style], darkRatio, litRatio, floorRepeatDifference: shifted(dark, 0, 4) });
     }
+    // A fitted grid changes the number of columns and which ones have
+    // glass. Across both light banks each real opening emits exactly once.
+    for (let pattern = 1; pattern < BAY_PATTERNS.length; pattern++) {
+      const grid = facadeGrid({ w, d: w, h, y: h / 2 }, { pattern, bay: 3.6 });
+      const attr = cell.groups[0].children[0].geometry.attributes.instanceFacadeGrid;
+      attr.array.set(grid); attr.needsUpdate = true;
+      const readGrid = state => {
+        sample(1, state);
+        return Array.from({ length: grid[0] * floors }, (_, i) => {
+          const col = i % grid[0], [l, r] = paneMetres(1, 1, pattern, col);
+          const x = Math.floor((col + (r > l ? (l + r) / 2 : .5)) * width / grid[0]);
+          return emitting(x, Math.floor(i / grid[0]) * 10 + 5);
+        });
+      };
+      const dark = readGrid('dark'), lit = readGrid('lit');
+      for (let i = 0; i < dark.length; i++) {
+        const [l, r] = paneMetres(1, 1, pattern, i % grid[0]);
+        check(dark[i] + lit[i] === Number(r > l), 'Mismatch in fitted grid ' + pattern + ', cell ' + i);
+      }
+      results.push({ pattern, columns: grid[0], checked: dark.length });
+    }
     for (const shape of ['circle', 'hexagon']) {
       stream.release(cell, 0); cell.recipes[0].clear();
-      stream.add(material, 0, 0, 0, w, h, w, 0, 0xffffff, false, shape, cell, 0, 0, facadeUV(0), seed);
+      const grid = facadeGrid({ w, d: w, h, y: h / 2, shape }, { bay: 2.35 });
+      stream.add(material, 0, 0, 0, w, h, w, 0, 0xffffff, false, shape, cell, 0, 0, facadeUV(0), seed, grid);
       stream.build(cell, 0); sample();
       const mesh = cell.groups[0].children[0], ray = new THREE.Raycaster(), panes = new Map();
       // Locate actual window interiors by raycasting the curved/hexagonal UVs.
@@ -85,15 +117,14 @@ window.runWindowChecks = () => {
       for (let x = 0; x < width; x++) {
         ray.setFromCamera(new THREE.Vector2((x + .5) / width * 2 - 1, 0), camera);
         const hit = ray.intersectObject(mesh)[0]; if (!hit) continue;
-        const span = mesh.geometry.attributes.facadeSpan.getX(hit.face.a);
         const face = mesh.geometry.attributes.facadeFace.getX(hit.face.a);
-        const bay = hit.uv.x * span * w / 2.7, fraction = bay - Math.floor(bay);
+        const bay = hit.uv.x * grid[0], fraction = bay - Math.floor(bay);
         if (fraction > .37 && fraction < .47) panes.set(face + ':' + Math.floor(bay), x);
       }
       check(panes.size > 10, shape + ' must have enough sampled panes');
       const readPattern = (state, randomSeed = seed) => {
         sample(0, state, randomSeed);
-        return Array.from({ length: floors }, (_, y) => [...panes.values()].map(x => lastPixels[((y * 10 + 5) * width + x) * 4] > 10 ? 1 : 0)).flat();
+        return Array.from({ length: floors }, (_, y) => [...panes.values()].map(x => emitting(x, y * 10 + 5, 0))).flat();
       };
       const dark = readPattern('dark'), lit = readPattern('lit'), ratio = dark.reduce((a, b) => a + b) / dark.length;
       check(ratio > .03 && ratio < .1 && difference(dark, lit) === 1, shape + ' preserves dominant lighting across its perimeter');

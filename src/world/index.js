@@ -3,7 +3,7 @@ import { createVerticalCity } from './vertical-city.js';
 import { createInteriors } from './interiors.js';
 import { createAtmosphere } from './atmosphere.js';
 import { AFTERLIGHT_LANDMARKS } from './landmarks.js';
-import { MASTER_DISTRICTS, districtAt, terrainHeight, isWater, SHOWCASE } from './master-plan.js';
+import { MASTER_DISTRICTS, districtAt, terrainHeight, isWater, SHOWCASE, PROMENADE } from './master-plan.js';
 import { WORLD_LIMIT, CHUNK_SIZE } from './world-config.js';
 import { setViewCutaway } from './view-cutaway.js';
 export { CUTAWAY, cutawayTargets, blockingSurfaces, createCutawayFader } from './view-cutaway.js';
@@ -31,7 +31,7 @@ export function createWorld({ scene, renderer = null, quality = 'high', atmosphe
   const spawn = Object.freeze({ ...SHOWCASE.spawn, y: terrainHeight(SHOWCASE.spawn.x, SHOWCASE.spawn.z), yaw: SHOWCASE.cameraYaw, pitch: SHOWCASE.cameraPitch });
   // Look down the shopping street. Story arrivals still use the
   // refuge by the station and its own view across the intersection.
-  const x = SHOWCASE.x - 72, z = SHOWCASE.z - 20;
+  const { x, z } = PROMENADE;
   const promenade = Object.freeze({ x, z, y: terrainHeight(x, z), yaw: -.18, pitch: -.082 });
   stream.setQuality(quality);
   return {
@@ -45,10 +45,11 @@ export function createWorld({ scene, renderer = null, quality = 'high', atmosphe
     breakWindowAt: point => city.windows.breakAt(point),
     /** Per frame: weather and interiors follow `focus` (no interiors are built while `driving`); streaming follows the camera view. */
     update({ camera, focus, interior = null, now, dt = 0, paused = false, force = false, driving = false, residents = [] }) {
-      if (!paused) { atmosphere.update({ camera, focus, interior, dt }); city.tick(dt); interiors.update(focus, interior, now, dt, { build: !driving, residents }); city.windows.update(focus); }
-      else atmosphere.sky.position.copy(camera.position);
+      atmosphere.update({ camera, focus, interior, dt: paused ? 0 : dt });
+      if (!paused) { city.tick(dt); interiors.update(focus, interior, now, dt, { build: !driving, residents }); city.windows.update(focus); }
       stream.update(camera, focus, now, force);
       city.spill.update(focus, stream);
+      city.shade.update(focus, stream);
     },
     /**
      * Fade the surfaces that stand between the camera and the player:

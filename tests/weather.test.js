@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { createAtmosphere } from '../src/world/atmosphere.js';
+import { createTyreSpray } from '../src/traffic/tyre-spray.js';
+import { createTraffic } from '../src/traffic/index.js';
+import { gridPlan, crowdAsset } from './helpers/street-grid.js';
+
+const pointAt = (mesh, i) => new THREE.Vector3().fromBufferAttribute(mesh.geometry.attributes.position, i).add(mesh.position);
+
+test('weather starts in the requested preset and respects shelter during paused changes', t => {
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const atmosphere = createAtmosphere(scene, { preset: 'daylight' });
+  t.after(() => atmosphere.dispose());
+  const { rain, motes } = atmosphere, birds = scene.getObjectByName('Coastal birds');
+  assert.ok(!rain.visible && motes.visible && birds.visible);
+  assert.equal(motes.material.opacity, atmosphere.state.motesOpacity);
+  assert.equal(motes.material.color.getHex(), atmosphere.state.motesColor);
+  const focus = { x: 900, y: 8, z: -220 };
+  atmosphere.update({ camera, focus, dt: .1, interior: { inside: true } });
+  atmosphere.setPreset('night');
+  assert.ok(!rain.visible && !motes.visible && !birds.visible);
+  atmosphere.update({ camera, focus });
+  assert.ok(rain.visible && !motes.visible && !birds.visible);
+  const before = pointAt(rain, 0);
+  atmosphere.setPreset('dusk');
+  assert.ok(!rain.visible && motes.visible && birds.visible);
+  atmosphere.setPreset('night');
+  assert.ok(rain.visible && !motes.visible && !birds.visible);
+  assert.deepEqual(pointAt(rain, 0), before, 'switching presets does not advance rain');
+});
+
+test('vehicle effects follow the final pose and clear on a paused weather change', t => {
+  const scene = new THREE.Scene(), player = { x: 25, y: 0, z: 25 };
+  const traffic = createTraffic({ scene, world: { masterPlan: gridPlan() }, assets: { citizen: crowdAsset() } });
+  t.after(() => traffic.dispose());
+  traffic.update(0, { player });
+  const owned = traffic.takeOver(traffic.cars[0]);
+  const fleet = scene.getObjectByName('NPC traffic'), spray = fleet.getObjectByName('Tyre spray');
+  const beams = fleet.children.filter(m => m.isInstancedMesh && m.material.map && m.geometry.type === 'PlaneGeometry');
+  assert.equal(beams.length, 2);
+  traffic.setAtmosphere({ id: 'night', rain: true });
+  assert.ok(beams.every(m => m.visible && m.count === traffic.cars.length + 1));
+  traffic.update(.01, { player, vehicle: owned, deferVehicleSync: true });
+  const matrix = new THREE.Matrix4(), head = beams[0];
+  head.getMatrixAt(head.count - 1, matrix);
+  const oldX = matrix.elements[12];
+  owned.speed = 10;
+  owned.x += 15;
+  traffic.syncVehicles();
+  head.getMatrixAt(head.count - 1, matrix);
+  assert.ok(Math.abs(matrix.elements[12] - oldX - 15) < 1e-4);
+  assert.ok(spray.visible && spray.geometry.drawRange.count > 0);
+  traffic.setAtmosphere({ id: 'daylight', rain: false });
+  assert.ok(!spray.visible && beams.every(m => !m.visible));
+});
+
+test('rain follows the wind independently of observer motion and render budget', () => {
+  const atmosphere = createAtmosphere(new THREE.Scene(), { preset: 'night' });
+  const { rain, motes } = atmosphere, camera = new THREE.PerspectiveCamera();
+  const focus = { x: 1123, y: 12, z: 63 };
+  atmosphere.update({ camera, focus });
+  assert.ok(rain.visible && !motes.visible);
+  const before = pointAt(rain, 0), far = pointAt(rain, 2100);
+  atmosphere.setQuality('low');
+  assert.equal(rain.geometry.drawRange.count, 500);
+  focus.x += .1; focus.y -= .1; focus.z += .1;
+  atmosphere.update({ camera, focus });
+  assert.ok(before.distanceTo(pointAt(rain, 0)) < 1e-5, 'observer motion alone leaves drops still');
+  atmosphere.setQuality('high');
+  atmosphere.update({ camera, focus, dt: .01 });
+  assert.ok(pointAt(rain, 0).distanceTo(before.add(new THREE.Vector3(.19 * .085, -.19, .19 * .03))) < 1e-5);
+  assert.ok(pointAt(rain, 2100).distanceTo(far.add(new THREE.Vector3(.15 * .085, -.15, .15 * .03))) < 1e-5);
+  atmosphere.update({ camera, focus, interior: { inside: true } });
+  assert.ok(!rain.visible && !motes.visible);
+  atmosphere.setPreset('daylight');
+  atmosphere.update({ camera, focus });
+  assert.ok(!rain.visible && motes.visible);
+  const dust = pointAt(motes, 2);
+  focus.x += .4;
+  atmosphere.update({ camera, focus });
+  assert.ok(dust.distanceTo(pointAt(motes, 2)) < 1e-5);
+  atmosphere.dispose();
+});
+
+test('tyre spray trails both wheels in the direction of travel, respects its cap and clears when stopped', () => {
+  const scene = new THREE.Scene(), spray = createTyreSpray(scene, 1);
+  const mesh = scene.children[0], pose = new THREE.Matrix4().makeRotationY(Math.PI / 2);
+  const car = { body: 'compact', speed: 11, trafficId: 2 };
+  spray.add(car, pose, 0); spray.add(car, pose, 0); spray.flush();
+  const count = mesh.geometry.drawRange.count;
+  assert.ok(mesh.visible && count > 0 && count === mesh.geometry.attributes.position.count);
+  const first = pointAt(mesh, 0);
+  assert.ok(first.x > 1 && first.y > 0 && first.z * pointAt(mesh, count / 2).z < 0);
+  car.speed = -8;
+  spray.add(car, pose, .01); spray.flush();
+  assert.ok(pointAt(mesh, 0).x < -1);
+  spray.add({ ...car, speed: 0 }, pose, .02);
+  spray.add({ ...car, velocityY: -4 }, pose, .02);
+  spray.flush();
+  assert.equal(mesh.visible, false);
+  assert.equal(mesh.geometry.drawRange.count, 0);
+  spray.dispose();
+  assert.equal(scene.children.length, 0);
+});

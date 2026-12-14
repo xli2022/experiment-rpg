@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_SIZE, WORLD_LIMIT } from './world-config.js';
 import { RENDER_PROFILES, SHADOW_PROFILES } from '../core/quality.js';
-import { buildingBoxGeometry, buildingPrismGeometry } from './building-geometry.js';
+import { buildingBoxGeometry, buildingPrismGeometry, shopAwningGeometry } from './building-geometry.js';
 import { architectureProfiles } from './architecture-collision.js';
 
 function createCrownGeometry() {
@@ -100,10 +100,12 @@ function architecturalFallback(profile) {
 
 export const WORLD_GEOMETRY = {
   terraceGarden: gardenGeometry(),
+  canopyCanvas: shopAwningGeometry(),
   box: buildingBoxGeometry(),
   circle: buildingPrismGeometry('circle'),
   hexagon: buildingPrismGeometry('hexagon'),
   plane: new THREE.PlaneGeometry(1, 1),
+  groundPatch: new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
   crown: createCrownGeometry(),
   treeOakATrunk: trunkEnvelope(0.32, 6.2),
   treeOakACanopy: canopyEnvelope(2.14, 2.2, 7.8),
@@ -170,7 +172,7 @@ export class WorldStream {
     });
     return this.chunks.get(key);
   }
-  add(mat, x, y, z, w, h, d, yaw = 0, tint, detail = false, shape = 'box', owner = null, pitch = 0, roll = 0, uvRect = null, windowSeed = null) {
+  add(mat, x, y, z, w, h, d, yaw = 0, tint, detail = false, shape = 'box', owner = null, pitch = 0, roll = 0, uvRect = null, windowSeed = null, grid = null) {
     const c = owner ?? this.cell(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
     if (!owner) c.authored = true;
     // Long authored roads and buildings may cross several cells. Their owner must
@@ -193,7 +195,7 @@ export class WorldStream {
     const casts = !detail && !mat.isMeshBasicMaterial && h > .35;
     const key = `${mat.uuid}:${shape}:${casts ? 'solid' : 'flat'}`, recipes = c.recipes[detail ? 1 : 0];
     if (!recipes.has(key)) recipes.set(key, { mat, shape, entries: [] });
-    recipes.get(key).entries.push({ x, y, z, w, h, d, yaw, pitch, roll, tint, uvRect, windowSeed });
+    recipes.get(key).entries.push({ x, y, z, w, h, d, yaw, pitch, roll, tint, uvRect, windowSeed, grid });
   }
   capture(objects) {
     for (const object of objects) {
@@ -210,7 +212,10 @@ export class WorldStream {
       const atlas = entries.some(v => v.uvRect), windows = entries.some(v => v.windowSeed != null);
       const ownedGeometry = atlas || windows, geometry = ownedGeometry ? WORLD_GEOMETRY[shape].clone() : WORLD_GEOMETRY[shape];
       if (atlas) geometry.setAttribute('instanceUvRect', new THREE.InstancedBufferAttribute(new Float32Array(entries.flatMap(v => v.uvRect ?? [0, 0, 1, 1])), 4));
-      if (windows) geometry.setAttribute('instanceWindowSeed', new THREE.InstancedBufferAttribute(new Float32Array(entries.map(v => v.windowSeed ?? 0)), 1));
+      if (windows) {
+        geometry.setAttribute('instanceWindowSeed', new THREE.InstancedBufferAttribute(new Float32Array(entries.map(v => v.windowSeed ?? 0)), 1));
+        geometry.setAttribute('instanceFacadeGrid', new THREE.InstancedBufferAttribute(new Float32Array(entries.flatMap(v => v.grid ?? [0, 0, 0, 1])), 4));
+      }
       const mesh = new THREE.InstancedMesh(geometry, mat, entries.length);
       mesh.userData.ownedGeometry = ownedGeometry;
       // Dense crowns and small fittings quickly disappear into the haze at

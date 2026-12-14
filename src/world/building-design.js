@@ -1,3 +1,4 @@
+import { addElevations, stoneTrim as trimFor } from './building-elevations.js';
 import { boxCoordinates, orientedPrism } from '../core/physics.js';
 import { footprintShape, footprintFrontage, footprintVertices, polygonFaces } from './building-footprints.js';
 
@@ -11,16 +12,19 @@ export const hash = text => {
 };
 
 // All 8 facade styles (curtain-wall=0, limestone=1, brick=2, ribbon=3, metal=4, stucco=5, cyber-ribbed=6, neo-tiled=7)
+// Authentic architectural palettes per use (4 distinct finishes per type; shader adds further per-building tonal character).
 const schemes = {
-  office: { surfaces: [0, 6, 3, 4], colors: [0x6f9399, 0x8fa2b2, 0x5c7785, 0xa8a496] },
-  apartment: { surfaces: [2, 7, 1, 5], colors: [0xb48c78, 0xb8c0b4, 0x9aaeb8, 0xc8b496] },
-  terrace: { surfaces: [2, 5, 1, 7], colors: [0xbe856f, 0xd9c6a3, 0x8aa89a, 0xc49c7a] },
-  civic: { surfaces: [1, 6, 4, 3], colors: [0xd5ccb2, 0x93a8a4, 0xb4beb8, 0xb6a895] },
-  market: { surfaces: [7, 2, 5, 6], colors: [0xb89380, 0x8b9aa8, 0x94ab96, 0xc2b18e] },
-  warehouse: { surfaces: [0, 0, 0, 0], colors: [0x829ba2, 0xac927a, 0x99a993, 0x8895a8] },
-  factory: { surfaces: [0, 0, 0, 0], colors: [0xa08874, 0x7c9691, 0x9ea098, 0x928a9c] },
+  office: { surfaces: [0, 6, 3, 4], colors: [0xdad2c3, 0x8ea6b6, 0x56616c, 0xc8b294] },
+  apartment: { surfaces: [2, 7, 1, 5], colors: [0xb87a64, 0xd4cab7, 0x8d9ea8, 0xc9aa86] },
+  terrace: { surfaces: [2, 5, 1, 7], colors: [0xc17458, 0xe0d2b6, 0x94a892, 0xd0a67c] },
+  civic: { surfaces: [1, 6, 4, 3], colors: [0xdfd6c1, 0xa2b2ac, 0xc6c3bc, 0xc0aa8e] },
+  market: { surfaces: [7, 2, 5, 6], colors: [0xc28068, 0x7d8f9e, 0x92aa8e, 0xd4bc94] },
+  warehouse: { surfaces: [0, 0, 0, 0], colors: [0x7c929c, 0xb58d6c, 0x8d9b8a, 0x7e8795] },
+  factory: { surfaces: [0, 0, 0, 0], colors: [0xa87c62, 0x728a88, 0x96958e, 0x847e8a] },
 };
 
+// 8 architectural trim finishes: obsidian, bronze, champagne, warm limestone, gunmetal, weathered steel, espresso, precast ivory
+const trims = [0x2f3b44, 0x6b5644, 0x9c9689, 0xbeb5a4, 0x4a555e, 0x5c6862, 0x453b35, 0xc8c2b4];
 const accents = [0x46e6d8, 0xf29f52, 0x6ba8ff, 0xe86ca8, 0x8ce86b, 0xff5a6e];
 
 // Independent seeded choices keep a roof shape from dictating paint or accents.
@@ -30,18 +34,29 @@ export function buildingDesign(p) {
   const variant = hash(`${p.id}:massing`) % 4;
   const finish = hash(`${p.id}:finish`) % 4;
   const surfacePick = hash(`${p.id}:surface`) % 4;
+  const archetype = hash(`${p.id}:archetype`) % 6;
+  // Light cladding and larger openings on residential towers. Low-rise
+  // streets retain brick, limestone, terracotta and plaster.
+  const tower = p.type === 'apartment' && p.h >= 54;
+  const surface = tower ? [7, 4, 3, 1, 6, 5][archetype] : scheme.surfaces[(variant + surfacePick) % 4];
+  const masonry = [1, 2, 5, 7].includes(surface);
+  const serviceBays = (tower && (archetype === 1 || archetype === 5)) ||
+    (p.h >= 45 && (p.type === 'office' || p.type === 'civic') && archetype % 2 === 0);
+  const pattern = serviceBays ? (tower ? 6 : 5) : masonry ? [1, 4, 2, 0, 3, 2][archetype] : 0;
+  const pitches = p.type === 'office' ? [1.65, 1.95, 2.35, 2.7]
+    : masonry ? [2.35, 2.7, 3.05, 3.55] : [2.1, 2.55, 3.2, 3.8];
   return {
-    variant,
-    surface: scheme.surfaces[(variant + surfacePick) % 4],
+    variant, surface, archetype, pattern,
+    bay: pitches[hash(`${p.id}:bay`) % pitches.length],
     color: scheme.colors[finish],
     windowLighting: hash(`${p.id}:window-lighting`) % 5 < 2 ? 'lit' : 'dark',
     windowSeed: hash(`${p.id}:window-pattern`) & 0xffffff,
-    trim: [0x3b505b, 0x626764, 0x4b5b6b, 0x415a54][finish],
+    trim: trims[hash(`${p.id}:trim`) % trims.length],
     accent: accents[hash(`${p.id}:accent`) % accents.length],
     mirror: hash(`${p.id}:hand`) % 2 ? 1 : -1,
-    archetype: hash(`${p.id}:archetype`) % 6,
     roofKind: hash(`${p.id}:roof`) % 6,
     podiumStyle: hash(`${p.id}:podium`) % 4,
+    crownStyle: hash(`${p.id}:crown`) % 4,
   };
 }
 
@@ -49,7 +64,7 @@ export function buildingDesign(p) {
 // terraces, climbing targets and landing support all use this same recipe.
 export function buildingVolumes(p, design = buildingDesign(p)) {
   if (p.footprint && p.footprint !== 'rectangle') return radialBuildingVolumes(p, design);
-  const { w, d, h, type } = p, { variant: v, mirror: m } = design, volumes = [];
+  const { w, d, h, type } = p, { variant: v, mirror: m = 1, archetype = 0 } = design, sub = archetype % 2, volumes = [];
   const volume = (x, z, sw, sd, bottom, top, mat = 'facade', tint) => {
     volumes.push({ x: x * w, z: z * d, w: w * sw, d: d * sd, y: (bottom + top) / 2, h: top - bottom, mat, tint, cap: true });
   };
@@ -67,31 +82,73 @@ export function buildingVolumes(p, design = buildingDesign(p)) {
   };
   if (type === 'office') {
     if (v === 0) {
-      tier(0, 0, 1, 1, 0, .52); tier(.07 * m, -.07, .8, .8, .52, .83); tier(.07 * m, -.07, .55, .58, .83, 1);
+      if (sub === 0) {
+        tier(0, 0, 1, 1, 0, .52); tier(.07 * m, -.07, .8, .8, .52, .83); tier(.07 * m, -.07, .55, .58, .83, 1);
+      } else {
+        tier(0, 0, 1, 1, 0, .28); tier(-.12 * m, -.08, .72, .78, .28, .86); tier(-.12 * m, -.08, .48, .54, .86, 1);
+      }
     } else if (v === 1) {
-      tier(0, 0, 1, 1, 0, .24); tier(-.25 * m, 0, .5, 1, .24, 1); tier(.27 * m, -.09, .46, .82, .24, .78);
+      if (sub === 0) {
+        tier(0, 0, 1, 1, 0, .24); tier(-.25 * m, 0, .5, 1, .24, 1); tier(.27 * m, -.09, .46, .82, .24, .78);
+      } else {
+        tier(0, 0, 1, 1, 0, .36); tier(-.18 * m, -.06, .62, .84, .36, .74); tier(-.21 * m, -.10, .42, .62, .74, 1);
+      }
     } else if (v === 2) {
-      tier(0, 0, 1, 1, 0, .9); tier(0, -.12, .72, .7, .9, 1);
+      if (h >= 72 && archetype === 2) {
+        // A stepped lantern over a square shaft. Leave a walkable ledge
+        // on each side of the two upper floors.
+        tier(0, 0, 1, 1, 0, .76); tier(0, 0, .74, .74, .76, .91); tier(0, 0, .48, .48, .91, 1);
+      } else if (sub === 0) {
+        tier(0, 0, 1, 1, 0, .9); tier(0, -.12, .72, .7, .9, 1);
+      } else {
+        tier(0, 0, 1, 1, 0, .72); tier(0, -.06, .82, .82, .72, .90); tier(0, -.08, .58, .60, .90, 1);
+      }
     } else {
-      tier(0, 0, 1, 1, 0, .4); tier(.13 * m, -.1, .74, .8, .4, 1);
+      if (sub === 0) {
+        tier(0, 0, 1, 1, 0, .4); tier(.13 * m, -.1, .74, .8, .4, 1);
+      } else {
+        tier(0, 0, 1, 1, 0, .56); tier(.10 * m, -.09, .76, .76, .56, .88); tier(.16 * m, -.12, .52, .54, .88, 1);
+      }
     }
-    roof(v === 1 ? -.25 * m : .05 * m, -.08, .2, .26, 3.2, 'glass', 0xaac8ca);
-    if (v === 0 || v === 3) roof(.05 * m, -.08, .025, .025, h * .07 + 4, 'stone', 0x91a7ac, h + 3.7);
+    const topCap = volumes.filter(part => part.cap).sort((a, b) => (b.y + b.h / 2) - (a.y + a.h / 2))[0];
+    const cx = topCap.x / w, cz = topCap.z / d;
+    roof(cx, cz - .04, Math.min(.22, topCap.w / w * .38), Math.min(.26, topCap.d / d * .38), 3.2, 'glass', 0xaac8ca);
+    if (v === 0 || v === 3) roof(cx, cz - .04, .025, .025, h * .07 + 4, 'stone', 0x91a7ac, h + 3.7);
   } else if (type === 'apartment') {
     if (v === 0) {
-      tier(0, 0, 1, 1, 0, .62); tier(.07 * m, -.12, .84, .76, .62, 1);
+      if (sub === 0) {
+        tier(0, 0, 1, 1, 0, .62); tier(.07 * m, -.12, .84, .76, .62, 1);
+      } else {
+        tier(0, 0, 1, 1, 0, .46); tier(-.08 * m, -.10, .80, .76, .46, .82); tier(-.08 * m, -.14, .60, .58, .82, 1);
+      }
     } else if (v === 1) {
-      tier(0, 0, 1, 1, 0, .3); tier(-.27 * m, 0, .46, 1, .3, 1); tier(.27 * m, -.06, .46, .88, .3, .82);
-    } else if (v === 2) tier(0, 0, 1, 1, 0, 1);
-    else {
+      tier(0, 0, 1, 1, 0, .3);
+      if (h >= 68 && sub) {
+        tier(-.24 * m, -.065, .52, .87, .3, .86);
+        tier(-.29 * m, -.15, .4, .68, .86, 1);
+        tier(.29 * m, .12, .42, .76, .3, .67);
+      } else {
+        tier(-.27 * m, 0, .46, 1, .3, 1);
+        tier(.27 * m, -.06, .46, .88, .3, .82);
+      }
+    } else if (v === 2) {
+      if (h >= 68 && archetype === 4) {
+        // A slim end tower leaves a broad roof garden on the podium.
+        tier(0, 0, 1, 1, 0, .36); tier(.19 * m, -.09, .58, .78, .36, 1);
+      } else if (sub === 0 || h < 22) tier(0, 0, 1, 1, 0, 1);
+      else { tier(0, 0, 1, 1, 0, .84); tier(.07 * m, -.08, .72, .72, .84, 1); }
+    } else {
       tier(0, 0, 1, 1, 0, .48); tier(0, -.14, .94, .72, .48, .77); tier(0, -.275, .84, .45, .77, 1);
     }
-    roof(v === 1 ? -.27 * m : 0, v === 3 ? -.28 : -.18, .22, .2, 3.2, 'stone', 0x82948c);
+    const topCap = volumes.filter(part => part.cap).sort((a, b) => (b.y + b.h / 2) - (a.y + a.h / 2))[0];
+    roof(topCap.x / w, topCap.z / d - .05 * (topCap.d / d), Math.min(.22, topCap.w / w * .34), Math.min(.20, topCap.d / d * .34), 3.0, 'stone', 0x82948c);
   } else if (type === 'civic') {
     if (v === 0) { tier(0, 0, 1, 1, 0, .65); tier(0, 0, .58, .76, .65, 1); }
     else if (v === 1) { tier(0, 0, 1, 1, 0, .8); tier(0, -.04, .36, .86, .8, 1); }
-    else if (v === 2) tier(0, 0, 1, 1, 0, 1);
-    else { tier(0, 0, 1, 1, 0, .62); tier(-.28, 0, .44, .82, .62, 1); tier(.28, 0, .44, .82, .62, .88); }
+    else if (v === 2) {
+      if (sub === 0 || h < 22) tier(0, 0, 1, 1, 0, 1);
+      else { tier(0, 0, 1, 1, 0, .74); tier(0, 0, .76, .76, .74, 1); }
+    } else { tier(0, 0, 1, 1, 0, .62); tier(-.28, 0, .44, .82, .62, 1); tier(.28, 0, .44, .82, .62, .88); }
     roof(v === 3 ? -.28 : 0, 0, .2, .24, 2.8, 'glass', 0xc0cabc);
   } else if (type === 'terrace') {
     tier(0, 0, 1, 1, 0, .82);
@@ -110,10 +167,14 @@ export function buildingVolumes(p, design = buildingDesign(p)) {
     } else if (v === 2) {
       for (const side of [-1, 0, 1]) roof(0, side * .27, .7, .17, 1.5 + (side + 1) * .45, 'glass', 0x8caeb2);
     } else roof(0, -.1, .72, .28, 2.7, 'industrial', design.color);
-    if (type === 'factory') for (const side of [-1, 1]) {
-      roof(side * .42, -.32, .075, .085, 7 + v * 2, 'stone', 0x9e8371);
-    }
-    else if (v === 3) roof(.31, -.31, .16, .19, 4, 'stone', 0xb5a58b);
+    if (type === 'factory') {
+      const flues = [1, 2, 2, 3][design.roofKind % 4] ?? 2;
+      for (let i = 0; i < flues; i++) {
+        const side = i % 2 ? -m : m, height = (flues === 1 ? 15 : 8) + v * 1.9 - i * 1.1;
+        roof(side * .42, i === 2 ? -.16 : -.32, .065, .065, height, 'metal', design.trim);
+        Object.assign(volumes.at(-1), { shape: 'circle', stack: true });
+      }
+    } else if (v === 3) roof(.31, -.31, .16, .19, 4, 'stone', 0xb5a58b);
   }
   if (['apartment', 'terrace', 'market'].includes(type)) {
     const body = volumes.filter(part => part.cap).sort((a, b) => b.y + b.h / 2 - a.y - a.h / 2)[0];
@@ -123,25 +184,73 @@ export function buildingVolumes(p, design = buildingDesign(p)) {
     if (v % 2 === 0) volumes.push({ x: body.x, z: body.z + body.d * .2, y: top + .16,
       w: body.w * .35, h: .32, d: body.d * .29, mat: 'glass', tint: 0x567f96, cap: false });
   }
+  // Intermediate setback sky-terrace planters on stepped towers (where lower podium projects >= 1.8m ahead of upper shaft)
+  if (['office', 'apartment', 'civic'].includes(type) && volumes.length >= 2) {
+    const baseVol = volumes[0], upper = volumes.filter((part, idx) => idx > 0 && part.cap);
+    if (upper.length > 0) {
+      const baseTop = baseVol.y + baseVol.h / 2 + .5;
+      const upperFront = Math.max(...upper.map(u => u.z + u.d / 2));
+      const shelfDepth = (baseVol.z + baseVol.d / 2) - upperFront;
+      if (shelfDepth >= 2.0 && baseVol.w >= 10) {
+        const pz = upperFront + shelfDepth * .52, pd = Math.min(1.3, shelfDepth * .48);
+        for (const side of [-1, 1]) {
+          const px = baseVol.x + side * baseVol.w * .30, pw = Math.min(3.2, baseVol.w * .24);
+          volumes.push({ x: px, z: pz, y: baseTop + .32, w: pw, h: .64, d: pd,
+            mat: 'stone', tint: 0x7b8579, cap: false, planter: true });
+        }
+      }
+    }
+  }
   return volumes;
 }
 
 function radialBuildingVolumes(p, design) {
-  const { w, d, h, type } = p, { variant: v, trim = 0x444444 } = design, volumes = [], shape = footprintShape(p.footprint);
+  const { w, d, h, type } = p, { variant: v, trim = 0x444444, archetype = 0 } = design, sub = archetype % 2, volumes = [], shape = footprintShape(p.footprint);
   const industrial = type === 'factory' || type === 'warehouse';
-  const tier = (scale, bottom, top) => volumes.push({ x: 0, z: 0, w: w * scale, d: d * scale,
-    y: h * (bottom + top) / 2, h: h * (top - bottom), mat: industrial ? 'industrial' : 'facade', shape, cap: true });
-  if (h < 22 || industrial || v === 2) tier(1, 0, 1);
-  else if (v === 0) { tier(1, 0, .58); tier(.78, .58, .86); tier(.58, .86, 1); }
-  else if (v === 1) { tier(1, 0, .9); tier(.72, .9, 1); }
-  else { tier(1, 0, .42); tier(.86, .42, .76); tier(.64, .76, 1); }
+  const minPodium = type === 'market' ? 8.8 : type === 'terrace' || type === 'apartment' ? 6.55 : 7.8;
+  const tier = (scale, bottom, top) => {
+    if (bottom && volumes[0].h === h) return;
+    const y0 = bottom * h;
+    const y1 = !bottom && top * h < minPodium ? h : top * h;
+    if (y1 - y0 < 1.5) return;
+    // Shift successive floors towards the same side. The offset stays
+    // inside the inradius of the supporting hexagon or circular ledge.
+    const shift = [0, .32, .18, .35, .28, 0][archetype] * (1 - scale);
+    const x = w * shift * (design.mirror ?? 1) * .8, z = -d * shift * .6;
+    volumes.push({ x, z, w: w * scale, d: d * scale,
+      y: (y0 + y1) / 2, h: y1 - y0, mat: industrial ? 'industrial' : 'facade', shape, cap: true });
+  };
+  if (h < 15 || industrial) tier(1, 0, 1);
+  else if (h < 22) {
+    // Mid-rise radial blocks (e.g. Ember Heights, Shadowmarket) get varied recessed top penthouses instead of flat identical drums
+    if (v === 0 || v === 3) { tier(1, 0, .74); tier(.74, .74, 1); }
+    else if (v === 1 && sub === 1) { tier(1, 0, .80); tier(.64, .80, 1); }
+    else tier(1, 0, 1);
+  } else if (v === 0) {
+    if (sub === 0) { tier(1, 0, .58); tier(.78, .58, .86); tier(.58, .86, 1); }
+    else { const pTop = Math.max(.34, (minPodium + .2) / h); tier(1, 0, pTop); tier(.84, pTop, .78); tier(.62, .78, 1); }
+  } else if (v === 1) {
+    if (sub === 0) { tier(1, 0, .9); tier(.72, .9, 1); }
+    else { tier(1, 0, .78); tier(.80, .78, .92); tier(.56, .92, 1); }
+  } else if (v === 2) {
+    if (h >= 72 && archetype === 2) { tier(1, 0, .76); tier(.74, .76, .91); tier(.48, .91, 1); }
+    else if (h >= 68 && archetype === 4) { tier(1, 0, .36); tier(.65, .36, 1); }
+    else if (sub === 1 && h >= 46) { tier(1, 0, .86); tier(.64, .86, 1); }
+    else tier(1, 0, 1);
+  } else {
+    if (sub === 0) { tier(1, 0, .42); tier(.86, .42, .76); tier(.64, .76, 1); }
+    else { tier(1, 0, .52); tier(.76, .52, 1); }
+  }
   const top = volumes.at(-1), roofY = h + .5;
   const roof = (x, z, sw, sd, height, mat = 'stone', tint = trim, form = 'box', bottom = roofY) =>
-    volumes.push({ x: x * top.w, z: z * top.d, w: sw * top.w, d: sd * top.d,
+    volumes.push({ x: top.x + x * top.w, z: top.z + z * top.d, w: sw * top.w, d: sd * top.d,
       y: bottom + height / 2, h: height, mat, tint, shape: form, cap: false });
   if (industrial) {
     roof(0, 0, .45, .45, 2, 'glass', 0x8caeb2, shape);
-    if (type === 'factory') for (const side of [-1, 1]) roof(side * .27, -.18, .085, .085, 7 + v * 2, 'stone', 0x9e8371, 'circle');
+    if (type === 'factory') for (const side of [-1, 1]) {
+      roof(side * .27, -.18, .085, .085, 7 + v * 2 + side, 'metal', trim, 'circle');
+      volumes.at(-1).stack = true;
+    }
     else roof(.25, -.2, .15, .15, 2 + v * .5, 'stone', trim, shape);
   } else {
     const lantern = type === 'office' || type === 'civic', height = type === 'market' ? 1.5 : 3.2;
@@ -288,92 +397,37 @@ function addStorefrontPortal(add, x, y, z, width, height, depth, yaw, trim, acce
 }
 
 // All decoration is batched with the existing city materials. Larger features
-// survive distant LOD; fine storefronts, balconies & fins enrich streetscape cleanly
-// while staying strictly outside sign corridors (y 4.0..9.2) and probe offsets (-0.19, +0.11).
+// survive distant LOD. Fine storefronts, balconies and fins stream in nearby.
 export function buildingDetails(p, design = buildingDesign(p), volumes = buildingVolumes(p, design)) {
   if (p.footprint && p.footprint !== 'rectangle') return radialBuildingDetails(p, design, volumes);
-  const parts = [], { w, d, h, type } = p, { variant: v, trim, accent, archetype, podiumStyle } = design;
+  const parts = [], { w, d, h, type } = p;
+  const { variant: v, trim, accent, archetype = 0, podiumStyle = 0 } = design;
   const add = (mat, x, y, z, sw, sh, sd, tint, detail = true, shape = 'box', yaw = 0) =>
     parts.push({ mat, x, y, z, w: sw, h: sh, d: sd, tint, detail, shape, yaw });
 
   const front = d / 2, freight = type === 'warehouse' || type === 'factory';
   const entryX = type === 'office' ? design.mirror * w * .18 : 0;
+  const stoneTrim = trimFor(design);
+  const metalFacade = design.surface === 0 || design.surface === 4 || design.surface === 6;
 
-  // 1. Rich ground-floor streetscape (strictly y <= 3.75m so tenant signs at y in [4.3, 8.8] stay 100% clear)
+  // Keep the street portal below the tenant sign.
   if (!freight && type !== 'market') {
     const gw = w * (type === 'civic' ? .46 : .30);
     addStorefrontPortal(add, entryX, 1.70, front + .18, gw, 3.40, .44, 0, trim, accent, podiumStyle % 3);
-    // Flanking sculpted architectural stone pilasters along street front + podium belt
     for (const sx of [-1, 1]) {
-      add('stone', sx * (w * .46), 1.82, front + .10, .58, 3.64, .34, 0x9aa3a0, false, 'facadePilaster', 0);
+      add(metalFacade ? 'metal' : 'stone', sx * (w * .46), 1.82, front + .10, .58, 3.64, .34,
+        metalFacade ? trim : stoneTrim, false, 'facadePilaster', 0);
     }
-    add('metal', 0, 3.68, front + .10, w + .16, .22, .32, trim, false, 'box', 0);
+    add(metalFacade ? 'metal' : 'stone', 0, 3.68, front + .10, w + .20, .24, .34,
+      metalFacade ? trim : stoneTrim, false, 'box', 0);
   }
 
-  // 2. Main structural facade volumes: corner columns, fluted pilasters, fins, balconies & sky-bands
-  for (const body of volumes.filter(part => part.cap)) {
-    const bottom = body.y - body.h / 2, top = body.y + body.h / 2;
-    const isBase = bottom < 1.0;
+  addElevations(parts, p, design, volumes);
 
-    // Corner sculpted columns/pilasters on every architectural tier (leaving front wall center clean!)
-    const colShape = (archetype === 0 || type === 'office') ? 'facadeFin' : 'facadePilaster';
-    const colSize = type === 'civic' ? .68 : .42;
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-      add(colShape === 'facadeFin' ? 'metal' : 'stone',
-        body.x + sx * (body.w / 2 - .08), body.y, body.z + sz * (body.d / 2 - .08),
-        colSize, body.h, colSize, colShape === 'facadeFin' ? trim : 0xb8b8ad, false, colShape,
-        sz > 0 ? 0 : Math.PI);
-    }
-
-    // Intermediate sculpted vertical facade ribs (starting at y >= 9.6 on base volume, at x=0 or x=±0.34*w)
-    if (body.h >= 16 && !freight && archetype !== 5) {
-      const ribBottom = isBase ? Math.max(bottom + 9.6, 9.6) : bottom;
-      const ribH = top - ribBottom;
-      if (ribH >= 4.0) {
-        const ribOffsets = archetype === 2 ? [-.35, .35] : [0];
-        const ribShape = (archetype === 0 || archetype === 3) ? 'facadeFin' : 'facadePilaster';
-        for (const ox of ribOffsets) {
-          add(ribShape === 'facadeFin' ? 'metal' : 'stone',
-            body.x + ox * body.w, ribBottom + ribH / 2, body.z + body.d / 2 + .18,
-            .56, ribH, .46, ribShape === 'facadeFin' ? trim : 0xadb1aa, true, ribShape, 0);
-        }
-      }
-    }
-
-    // Sculpted wrap-around mechanical sky-floor louver bands (kept strictly below 0.56*body.h probe height!)
-    if (body.h >= 24 && !freight) {
-      const bandY = Math.max(bottom + 11.5, bottom + body.h * .44);
-      if (bandY > bottom + 10 && bandY < body.y - .8) {
-        add('metal', body.x, bandY, body.z, body.w + .38, 1.9, body.d + .38, 0x6a7e88, false, 'louverBandBox', 0);
-      }
-      add('metal', body.x, top + .14, body.z, body.w + .28, .38, body.d + .28, trim, false, 'box', 0);
-    }
-
-    // Sculpted 3D cantilevered residential balconies with glass balustrades (avoiding probe slice body.y + body.h * 0.13)
-    if ((type === 'apartment' || type === 'terrace') && body.h >= 12) {
-      const probeY = body.y + body.h * .13;
-      const step = 6.8;
-      const startY = Math.max(bottom + (isBase ? 10.2 : 3.6), 10.2);
-      const count = Math.min(7, Math.floor((top - 2.0 - startY) / step) + 1);
-      for (let i = 0; i < count; i++) {
-        const by = startY + i * step;
-        if (Math.abs(by - probeY) < 1.35 || by > top - 1.6) continue;
-        // Stagger laterally away from probe offsets [-0.19, +0.11] when close or vary per archetype
-        const bays = (v % 2 === 0 && i % 2 === 1) ? [0] : [-.34, .34];
-        for (const bay of bays) {
-          const bx = body.x + bay * body.w, bz = body.z + body.d / 2 + .55;
-          const bw = Math.min(5.6, body.w * (bays.length === 1 ? .52 : .28));
-          add('stone', bx, by, bz, bw, .96, 1.25, 0xb2b8b3, true, 'balconySlab', 0);
-          add('glass', bx, by, bz, bw, .96, 1.25, 0x7ca3b3, true, 'balconyGlass', 0);
-        }
-      }
-    }
-  }
-
-  // 3. Projecting vertical neon cyberpunk blade sign on corner (y >= 12m, strictly above tenant signs & lamps!)
+  // Fit the bracket to the street wall, below any setback.
   if (h >= 16 && !freight && (archetype % 2 === 0 || type === 'market' || type === 'office')) {
     const signH = Math.min(6.4, Math.max(3.6, h * .14));
-    const signY = Math.min(h - signH / 2 - 1.5, 11.4 + signH / 2 + v * 1.4);
+    const signY = Math.min(volumes[0].h - signH / 2 - .55, 11.4 + signH / 2 + v * 1.4);
     const sideX = [.44, .15, 0].map(f => design.mirror * w * f).find(x =>
       !blocksBalcony(parts, { x, y: signY, z: front + .5, w: .42, h: signH, d: 1.25, yaw: 0 }));
     if (sideX !== undefined && signY - signH / 2 > 10.2) {
@@ -382,18 +436,16 @@ export function buildingDetails(p, design = buildingDesign(p), volumes = buildin
     }
   }
 
-  // 4. Sculpted Blender rooftop crown + optional illuminated skyline billboard
   addRooftopCrown(add, volumes, design, type, h, 0);
 
-  // 5. Specialized low-rise facades (terraces, markets, industrial loading bays)
   if (type === 'terrace') {
     for (let i = -1; i <= 1; i++) {
       const x = i * w / 3;
-      add('stone', x + w / 6 - .15, h * .43, front + .08, .34, h * .86, .28, trim, false, 'facadePilaster', 0);
+      add('stone', x + w / 6 - .15, h * .43, front + .08, .34, h * .86, .28, stoneTrim, false, 'facadePilaster', 0);
       add('stone', x, 3.55, front + .48, w * .27, .36, 1.1, i === 0 ? accent : trim, true, 'canopyAwning', 0);
       if (i) addStorefrontPortal(add, x, 1.65, front + .12, w * .22, 3.2, .32, 0, trim, accent, 2);
       const top = h * (1 - ((i + v + 4) % 3) * .055) + .5;
-      add('stone', x, top + .23, front - .12, w / 3, .46, .28, trim, false, 'box', 0);
+      add('stone', x, top + .23, front - .12, w / 3, .46, .28, stoneTrim, false, 'box', 0);
       parts.at(-1).solid = 'parapet';
     }
   } else if (type === 'market') {
@@ -410,21 +462,17 @@ export function buildingDetails(p, design = buildingDesign(p), volumes = buildin
       for (let y = .7; y < 5; y += .7) add('stone', x, y, front + .17, bay * .73, .06, .07, 0x93a19f);
       add('stone', x, 5.04, front + .18, bay * .82, .16, .26, accent);
     }
-    if (type === 'factory') for (const side of [-1, 1]) {
-      add('stone', side * w * .42, h + 5 + v * 2, -d * .32, w * .079, .6, d * .09, accent, false);
-    }
   }
   return parts;
 }
 
 function radialBuildingDetails(p, design, volumes) {
-  const parts = [], { variant: v, trim, accent, archetype, podiumStyle } = design, { type, h } = p;
+  const parts = [], { trim, accent, podiumStyle = 0 } = design, { type, h } = p;
   const add = (mat, x, y, z, w, h, d, tint, detail = true, shape = 'box', yaw = 0) =>
     parts.push({ mat, x, y, z, w, h, d, tint, detail, shape, yaw });
 
   const front = footprintFrontage(p), yaw = Math.atan2(front.nx, front.nz), width = front.width;
   const freight = type === 'warehouse' || type === 'factory';
-
   // Sculpted ground-floor portal at main street-facing polygon face
   if (!freight) {
     addStorefrontPortal(add, front.x + front.nx * .14, 1.68, front.z + front.nz * .14,
@@ -435,61 +483,12 @@ function radialBuildingDetails(p, design, volumes) {
     parts.at(-1).solid = 'loading-canopy';
   }
 
-  for (const body of volumes.filter(part => part.cap)) {
-    const top = body.y + body.h / 2, bottom = body.y - body.h / 2;
-    const isBase = bottom < 1.0;
-
-    // Sculpted vertical exo-skeleton ribs around radial/hexagonal tower so silhouettes
-    // read rich & architectural instead of smooth tubes (placed proud of vertices,
-    // staying completely clear of probe offsets -0.19 and +0.11!).
-    const corners = footprintVertices(body.shape === 'hexagon' ? 'hexagon' : 'circle', body.w * 1.005, body.d * 1.005);
-    const stride = body.shape === 'hexagon' ? 1 : 2; // 6 ribs on hex, 8 exo-fins on circle
-    const ribBottom = isBase ? Math.max(bottom + 9.4, 9.4) : bottom;
-    const ribH = top - ribBottom;
-    if (ribH >= 4.0) {
-      const ribShape = (archetype % 2 === 0 || type === 'office') ? 'facadeFin' : 'facadePilaster';
-      for (let i = 0; i < corners.length; i += stride) {
-        const pt = corners[i];
-        const pyaw = Math.atan2(pt.x, pt.z);
-        add(ribShape === 'facadeFin' ? 'metal' : 'stone', pt.x, ribBottom + ribH / 2, pt.z,
-          .54, ribH, .62, ribShape === 'facadeFin' ? trim : 0xb2b6ad, false, ribShape, pyaw);
-      }
-    }
-
-    // Wrap-around sculpted mechanical sky-bands matching the exact tower footprint
-    // (louverBandRing only on circles; hexagons keep hexagonal collar — never circular crescents!).
-    if (body.h >= 22 && !freight) {
-      const bandY = Math.max(bottom + 11.2, bottom + body.h * .44);
-      if (bandY > bottom + 10 && bandY < body.y - .8) {
-        add('metal', 0, bandY, 0, body.w + .38, 1.8, body.d + .38, 0x6c8089, false,
-          body.shape === 'circle' ? 'louverBandRing' : body.shape, 0);
-      }
-      add('metal', 0, top + .14, 0, body.w + .34, .36, body.d + .34, trim, false, body.shape, 0);
-    }
-
-    // Staggered radial cantilevered balcony pods on residential / terrace towers
-    if ((type === 'apartment' || type === 'terrace') && body.h >= 14) {
-      const probeY = body.y + body.h * .13;
-      const faces = polygonFaces(footprintVertices(body.shape === 'hexagon' ? 'hexagon' : 'circle', body.w, body.d));
-      const podFaces = faces.filter((f, idx) => (body.shape === 'hexagon' || f.width >= 4.2) && idx % (body.shape === 'hexagon' ? 2 : 4) === (v % 2));
-      for (let floor = 0; floor < 5; floor++) {
-        const by = Math.max(bottom + (isBase ? 10.4 : 4.0), 10.4) + floor * 7.8;
-        if (Math.abs(by - probeY) < 1.35 || by > top - 1.6) continue;
-        for (const f of podFaces) {
-          const fyaw = Math.atan2(f.nx, f.nz);
-          const bx = f.x + f.nx * .55, bz = f.z + f.nz * .55;
-          const bw = Math.min(4.0, f.width * .46);
-          add('stone', bx, by, bz, bw, .94, 1.25, 0xb2b8b3, true, 'balconySlab', fyaw);
-          add('glass', bx, by, bz, bw, .94, 1.25, 0x7ca3b3, true, 'balconyGlass', fyaw);
-        }
-      }
-    }
-  }
+  addElevations(parts, p, design, volumes);
 
   // Projecting vertical cyberpunk neon blade sign on side face of radial tower
   if (h >= 18 && !freight) {
     const signH = Math.min(5.8, Math.max(3.6, h * .12));
-    const signY = Math.min(h - signH / 2 - 1.5, 11.4 + signH / 2);
+    const signY = Math.min(volumes[0].h - signH / 2 - .55, 11.4 + signH / 2);
     const faces = polygonFaces(footprintVertices(p.footprint, p.w, p.d));
     const sideFace = faces.slice(1).find(f => !blocksBalcony(parts, { x: f.x + f.nx * .48, y: signY,
       z: f.z + f.nz * .48, w: .40, h: signH, d: 1.2, yaw: Math.atan2(f.nx, f.nz) }));
@@ -502,7 +501,6 @@ function radialBuildingDetails(p, design, volumes) {
     }
   }
 
-  // Sculpted Blender rooftop crown on radial tower top
   addRooftopCrown(add, volumes, design, type, h, yaw);
   return parts;
 }

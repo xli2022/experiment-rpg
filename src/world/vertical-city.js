@@ -1,15 +1,19 @@
 import * as THREE from 'three';
+import { softShadowTexture } from '../core/contact-texture.js';
 import { signTexture } from './sign-texture.js';
 import { createTerrainMaterials } from './terrain-materials.js';
-import { createRoadMaterial, createRoadPaintMaterial, createConcreteMaterial, createMetalMaterial, createGlassMaterial, createFoliageMaterial, createBarkMaterial, createWaterMaterial, createLampPoolMaterial } from './surface-materials.js';
+import { createRoadMaterial, createRoadPaintMaterial, createConcreteMaterial, createMetalMaterial, createGlassMaterial, createFoliageMaterial, createBarkMaterial, createWaterMaterial, createLampPoolMaterial, createLampHaloMaterial } from './surface-materials.js';
 import { buildingSign, createBuildingSignMaterial } from './building-signs.js';
-import { streetMaterials, dressFrontage, festoon } from './street-fronts.js';
+import { streetMaterials, canvasMaterial, dressFrontage, festoon } from './street-fronts.js';
 import { streetLighting } from './street-lighting.js';
+import { createCityShade } from './city-shade.js';
+import { furnishSegment, furnitureSolids, drawFurniture } from './street-furniture.js';
 import { createInfrastructureIndex, geometryVolume, infrastructureIntersections, roadSlabDepth, roadSolidRecipes, supportSolidRecipe } from './infrastructure-clearance.js';
 import { buildingDesign, buildingVolumes, buildingVolumeColliders, buildingDetails, buildingEntrances } from './building-design.js';
 import { architecturalColliders } from './architecture-collision.js';
 import { cachedInteriorPlan } from './interior-plan.js';
 import { entranceSteps, interiorContext, interiorSpatial } from './interior-physics.js';
+import { facadeGrid } from './facade-grid.js';
 import { createFacadeMaterial, facadeUV, interiorClipUniforms, patchInteriorClip } from './building-materials.js';
 import { createWindowOpenings } from './window-openings.js';
 import { createWindowBreakage } from './broken-windows.js';
@@ -21,7 +25,7 @@ import { seededRandom, orientedBox, orientedPrism, boxCoordinates } from '../cor
 import { SpatialGrid } from '../core/spatial-grid.js';
 import { networkFor, blocksFootway } from './street-network.js';
 import { CHUNK_SIZE, WORLD_LIMIT } from './world-config.js';
-import { createMasterPlan, districtAt, terrainHeight, TERRAIN_GRID, WATER_LEVEL, isWater, SHOWCASE } from './master-plan.js';
+import { createMasterPlan, districtAt, terrainHeight, TERRAIN_GRID, WATER_LEVEL, isWater, SHOWCASE, PROMENADE } from './master-plan.js';
 import { BUILDING_SCALE, CITY_SCALE, ROAD_SHOULDER, atEastpoint } from './world-scale.js';
 import { wayfindingSigns } from './wayfinding.js';
 import { pocketVegetation, treeParts, shrubParts, treeColliders, yardPlanting } from './vegetation.js';
@@ -288,6 +292,7 @@ function foundation(p, walk) {
 
 /** Deterministic nearby blueprints; rendering and collision share these parts. */
 export class VerticalMetropolis {
+  #colliderIndex = new WeakMap();
   constructor(plan = createMasterPlan(), reserved = []) {
     this.plan = plan; this.reserved = reserved; this.blocks = new Map(); this.generated = 0;
     this.roads = plan.roads; this.roadIndex = plan.roadIndex;
@@ -458,7 +463,7 @@ export class VerticalMetropolis {
     // A roadside lamp stands at the kerb, out of junction mouths (where the
     // footways turn to the crossings), every building and the walk in front of
     // every street door; it slides a few metres along its road to find room.
-    const entrances = new Map();
+    const entrances = new Map(), footways = [];
     // Near another street, or on its own road's carriageway where that bends back.
     const onOtherStreet = (x, y, z, segment, setback = 8) => this.roadIndex.query(x - 26, z - 26, x + 26, z + 26).some(o => {
       if (o === segment) return false;
@@ -490,6 +495,7 @@ export class VerticalMetropolis {
       // Keep the junction approaches, entrances and overhead structures clear.
       if (s.width >= 7 && s.road.kind === 'road' && f.flatLength > 10 && Math.abs(f.y - terrainHeight(f.x, f.z)) < .25) {
         const district = districtAt(f.x, f.z);
+        footways.push({ s, f, order, freight: districtStyle(district).freight });
         let firstPalm;
         if (!districtStyle(district).freight) for (const side of [-1, 1]) {
           if (order % 3 === 1 && side === (order % 2 ? 1 : -1)) continue;
@@ -578,7 +584,34 @@ export class VerticalMetropolis {
       reserved: this.reserved, infrastructure: this.infrastructureIndex });
     trees.push(...planting.trees); shrubs.push(...planting.shrubs); features.push(...planting.beds);
     colliders.push(...planting.trees.flatMap(treeColliders));
+    // Furnish clear stretches only after locating doors, trees, lamps,
+    // bollards and pedestrian paths. Keep clear of the opening camera too.
+    const occupied = new SpatialGrid(colliders, 16);
+    for (const { s, f, order, freight } of footways) {
+      furnishSegment(s, f, order, freight, p => {
+        const { x, z, w, d } = p;
+        if (isWater(x, z) || Math.hypot(x - PROMENADE.x, z - PROMENADE.z) < 4 ||
+          this.reserved.some(site => Math.hypot(site.x - x, site.z - z) < 7)) return false;
+        const y = p.y = terrainHeight(x, z) - .035;
+        if (onOtherStreet(x, y, z, s, 10)) return false;
+        const radius = Math.hypot(w, d) / 2;
+        for (const side of [-1, 0, 1]) {
+          const q = localPoint(p, side * w / 3, 0);
+          if (blocksWalk(q.x, y, q.z, Math.hypot(w / 6, d / 2) + .12, 1.2)) return false;
+          if (furnitureBlocked(q.x, q.z, false) || Math.abs(terrainHeight(q.x, q.z) - .035 - y) > .06) return false;
+        }
+        if (infrastructureIntersections({ ...p, h: 1.1, y: y + .67 }, this.infrastructureIndex).length) return false;
+        const shape = orientedBox(x, z, w + .36, d + .36, p.yaw);
+        return !occupied.near(x, z, radius + 1).some(q =>
+          !q.supportOnly && q.minY < y + 1.4 && q.maxY > y && lotsOverlap(shape, q));
+      }, p => {
+        const solids = furnitureSolids(p);
+        props.push(p); colliders.push(...solids);
+        for (const solid of solids) occupied.add(solid);
+      });
+    }
     const block = { bx, bz, buildings, trees, shrubs, props, features, colliders, infrastructure };
+    this.#colliderIndex.set(block, occupied);
     this.blocks.set(key, block); this.generated++;
     while (this.blocks.size > CACHE_LIMIT) this.blocks.delete(this.blocks.keys().next().value);
     return block;
@@ -595,11 +628,8 @@ export class VerticalMetropolis {
       p.box.minX - radius <= x && p.box.maxX + radius >= x && p.box.minZ - radius <= z && p.box.maxZ + radius >= z));
   }
   collidersIn(minX, minZ, maxX, maxZ) {
-    return this.area(minX, minZ, maxX, maxZ).flatMap(block => {
-      if (!block.colliders.length) return [];
-      block.index ??= new SpatialGrid(block.colliders, 16);
-      return block.index.query(minX, minZ, maxX, maxZ);
-    });
+    return this.area(minX, minZ, maxX, maxZ).flatMap(block =>
+      this.#colliderIndex.get(block).query(minX, minZ, maxX, maxZ));
   }
 }
 
@@ -675,22 +705,56 @@ function industrialWallMaterial() {
     roughnessMap: ormMap, metalnessMap: ormMap, normalMap, normalScale: new THREE.Vector2(0.8, 0.8),
     roughness: 1, metalness: 1, envMapIntensity: 1.15,
   });
-  material.onBeforeCompile = shader => { shader.vertexShader = `attribute vec2 facadeSpan;\n${shader.vertexShader}`.replace('#include <uv_vertex>', `#include <uv_vertex>
-    #ifdef USE_INSTANCING
-      float wallWidth = dot(facadeSpan, vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz)));
-      vec2 indScale = vec2(wallWidth / 8.0, length(instanceMatrix[1].xyz) / 6.0);
-      vMapUv *= indScale;
-      #ifdef USE_ROUGHNESSMAP
-        vRoughnessMapUv *= indScale;
-      #endif
-      #ifdef USE_METALNESSMAP
-        vMetalnessMapUv *= indScale;
-      #endif
-      #ifdef USE_NORMALMAP
-        vNormalMapUv *= indScale;
-      #endif
-    #endif`); };
-  material.customProgramCacheKey = () => 'industrial-wall-metres-v3';
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = `attribute vec2 facadeSpan;
+      varying vec3 vIndWorld;
+      varying float vIndLocalY;
+      ${shader.vertexShader}`
+      .replace('#include <uv_vertex>', `#include <uv_vertex>
+        vIndLocalY = position.y + 0.5;
+        #ifdef USE_INSTANCING
+          float wallWidth = dot(facadeSpan, vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz)));
+          float wallH = length(instanceMatrix[1].xyz);
+          vIndLocalY *= wallH;
+          // Fit complete panel bays, leaving a blank apron below the eaves.
+          float panelWidth = 3.3 + 1.6 * fract(wallH * 17.21);
+          vec2 indScale = vec2(max(1.0, floor(wallWidth / panelWidth + 0.5)) * 0.5,
+            max(1.0, floor(wallH / 6.0 + 0.5)));
+          vMapUv *= indScale;
+          #ifdef USE_ROUGHNESSMAP
+            vRoughnessMapUv *= indScale;
+          #endif
+          #ifdef USE_METALNESSMAP
+            vMetalnessMapUv *= indScale;
+          #endif
+          #ifdef USE_NORMALMAP
+            vNormalMapUv *= indScale;
+          #endif
+        #endif`)
+      .replace('#include <project_vertex>', `
+        vec4 _indW = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          _indW = instanceMatrix * _indW;
+        #endif
+        vIndWorld = (modelMatrix * _indW).xyz;
+        #include <project_vertex>`);
+    shader.fragmentShader = `varying vec3 vIndWorld;
+      varying float vIndLocalY;
+      float indHash(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+      float indNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(indHash(i), indHash(i + vec2(1.0, 0.0)), f.x), mix(indHash(i + vec2(0.0, 1.0)), indHash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      ${shader.fragmentShader}`
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float indMacro = 0.86 + 0.24 * indNoise(vIndWorld.xz * 0.07 + vec2(vIndWorld.y * 0.04, 2.3));
+        float rustStreak = indNoise(vec2(vIndWorld.x * 0.6 + vIndWorld.z * 0.6, vIndWorld.y * 0.14));
+        float rustPatch = smoothstep(0.60, 0.86, indNoise(vIndWorld.xz * 0.19 + vec2(vIndWorld.y * 0.12, 7.1))) * rustStreak;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 0.72, 0.54), rustPatch * 0.45);
+        diffuseColor.rgb *= mix(vec3(0.34, 0.42, 0.47), vec3(1.0), smoothstep(2.14, 2.19, vIndLocalY));
+        diffuseColor.rgb *= indMacro * (1.0 - 0.36 * exp(-max(vIndLocalY, 0.0) * 1.9));`);
+  };
+  material.customProgramCacheKey = () => 'industrial-wall-metres-v5';
   return material;
 }
 
@@ -698,15 +762,19 @@ function palette({ advert, lettering }) {
   const materials = {
     advert, lettering,
     facade: createFacadeMaterial(),
+    canvas: canvasMaterial(),
     industrial: industrialWallMaterial(),
     stone: createConcreteMaterial(),
     metal: createMetalMaterial(),
     glass: createGlassMaterial(),
     glazing: new THREE.MeshStandardMaterial({ roughness: .12, metalness: .21, transparent: true, opacity: .14, depthWrite: false }),
     foliage: createFoliageMaterial(),
+    contact: new THREE.MeshBasicMaterial({ map: softShadowTexture(), opacity: .62, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
     bark: createBarkMaterial(),
     glow: new THREE.MeshBasicMaterial({ color: 0xffffff }),
     lampPool: createLampPoolMaterial(),
+    lampHalo: createLampHaloMaterial(),
     road: createRoadMaterial(),
     paint: createRoadPaintMaterial(),
   };
@@ -718,13 +786,15 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
   const street = streetMaterials();
   const masterPlan = createMasterPlan(), metropolis = new VerticalMetropolis(masterPlan, reservedWorldObjects), mats = palette(street), terrain = createTerrainMaterials({ vertexColors: true });
   const buildingSigns = createBuildingSignMaterial(), interiorClip = interiorClipUniforms(), viewCutaway = viewCutawayUniforms();
-  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.advert]) patchInteriorClip(material, interiorClip);
+  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.canvas, mats.advert]) patchInteriorClip(material, interiorClip);
   const openings = createWindowOpenings();
   openings.patch(mats.facade);
   openings.patch(mats.industrial);
   // Buildings, their fittings and signs open up between the camera and the player.
-  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.advert, mats.lettering, mats.glow, buildingSigns]) patchViewCutaway(material, viewCutaway);
+  for (const material of [mats.facade, mats.industrial, mats.stone, mats.metal, mats.glass, mats.glazing, mats.canvas, mats.advert, mats.lettering, mats.glow, buildingSigns]) patchViewCutaway(material, viewCutaway);
   terrain.grass.vertexColors = false;
+  terrain.grass.transparent = true;
+  terrain.grass.depthWrite = false;
   // Pedestrian structures reuse the existing paving map on their actual slab,
   // keeping texture scale stable without adding a second coplanar top surface.
   const pedestrianPaving = terrain.paving.clone(); pedestrianPaving.name = 'vertical-pedestrian-paving';
@@ -732,7 +802,9 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
   pedestrianPaving.userData.wetnessUniform = terrain.paving.userData.wetnessUniform;
   pedestrianPaving.onBeforeCompile = terrain.paving.onBeforeCompile;
   pedestrianPaving.customProgramCacheKey = terrain.paving.customProgramCacheKey;
-  const spill = streetLighting();
+  const spill = streetLighting(), shade = createCityShade();
+  shade.patch(terrain.paving, terrain.grass.map);
+  for (const m of [terrain.grass, mats.road, mats.paint]) shade.patch(m);
   for (const m of [mats.facade, mats.metal, mats.stone, mats.road, mats.bark, mats.foliage, terrain.paving, pedestrianPaving]) spill.patch(m);
   const ground = new THREE.Mesh(createVerticalGroundGeometry(), terrain.paving); ground.name = 'Afterlight continuous terrain';
   ground.receiveShadow = true; ground.userData.resident = true; ground.matrixAutoUpdate = false; scene.add(ground);
@@ -759,24 +831,42 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     near(x, z, radius = 8) { return this.query(x - radius, z - radius, x + radius, z + radius); },
     along(origin, direction, distance) { const x = origin.x + direction.x * distance, z = origin.z + direction.z * distance; return this.query(Math.min(origin.x, x) - .5, Math.min(origin.z, z) - .5, Math.max(origin.x, x) + .5, Math.max(origin.z, z) + .5); },
   };
-  function buildBuilding(p, add, lights) {
+  function buildBuilding(p, add, lights, shadeBodies) {
     const design = buildingDesign(p), volumes = buildingVolumes(p, design);
-    const tint = new THREE.Color(design.color).lerp(new THREE.Color(p.tint), .22).getHex();
+    const hslSeed = hash(`${p.id}:hsl`);
+    const dh = (((hslSeed & 255) / 255) - 0.5) * 0.055;
+    const ds = ((((hslSeed >> 8) & 255) / 255) - 0.5) * 0.15;
+    const dl = ((((hslSeed >> 16) & 255) / 255) - 0.5) * 0.13;
+    const tintColor = new THREE.Color(design.color).lerp(new THREE.Color(p.tint), .08).offsetHSL(dh, ds, dl);
+    const tint = tintColor.getHex();
+    const shaft = tintColor.clone().lerp(new THREE.Color([0x485963, 0xded8c5, 0x527476, 0x91725b][design.crownStyle]), .58).getHex();
+    const baseTint = new THREE.Color(colors.concrete).lerp(new THREE.Color(design.trim), .28).getHex();
     const part = (piece, detail = false) => {
       const point = localPoint(p, piece.x, piece.z);
       const rect = piece.mat === 'facade' ? facadeUV(design.surface, design.windowLighting) : null;
-      add(piece.shape === 'storefrontGlass' ? mats.glazing : mats[piece.mat], point.x, p.y + piece.y, point.z, piece.w, piece.h, piece.d, p.yaw + (piece.yaw ?? 0),
+      const glassPanel = piece.shape === 'storefrontGlass' || piece.shape === 'balconyGlass';
+      add(glassPanel ? mats.glazing : mats[piece.mat], point.x, p.y + piece.y, point.z, piece.w, piece.h, piece.d, p.yaw + (piece.yaw ?? 0),
         piece.tint ?? tint, detail, piece.shape ?? 'box', 0, 0, rect,
-        piece.mat === 'facade' ? design.windowSeed : null);
+        rect ? design.windowSeed : null, rect ? facadeGrid(piece, design) : null);
     };
     const base = p.foundation;
     part({ mat: 'stone', x: 0, z: 0, y: (base.minY + base.maxY) / 2 - p.y, w: base.w,
-      h: base.maxY - base.minY, d: base.d, tint: colors.concrete, shape: footprintShape(base.footprint) });
+      h: base.maxY - base.minY, d: base.d, tint: baseTint, shape: footprintShape(base.footprint) });
     for (const volume of volumes) {
-      part(volume);
-      if (volume.cap) part({ ...volume, mat: 'stone', y: volume.y + volume.h / 2 + .25, h: .5, tint: design.trim });
-      if (volume.planter) part({ ...volume, mat: 'foliage', shape: 'crown', y: volume.y + volume.h / 2 + .25,
-        w: volume.w * .46, h: .32, d: volume.d * .46, tint: 0x799660 }, true);
+      if (volume.mat === 'facade' && volume !== volumes[0]) part({ ...volume, tint: shaft });
+      else part(volume);
+      if (volume.cap) {
+        const { x, z, w, d, shape, h, y } = volume;
+        shadeBodies.push({ ...localPoint(p, x, z), w, d, shape, yaw: p.yaw, bottom: y - h / 2, h: h + .5,
+          freight: volume.mat === 'industrial' });
+        part({ ...volume, mat: 'stone', y: volume.y + volume.h / 2 + .25, h: .5, tint: design.trim });
+      }
+      if (volume.planter) {
+        part({ ...volume, mat: 'foliage', shape: 'crown', y: volume.y + volume.h / 2 + .37,
+          w: volume.w * .57, h: .62, d: volume.d * .56, tint: 0x799660 });
+        part({ ...volume, mat: 'foliage', shape: 'terraceGarden', y: volume.y + volume.h / 2,
+          z: volume.z + volume.d * .36, h: 1.28, d: volume.d * .62, tint: 0x99bf83 }, true);
+      }
     }
     const details = buildingDetails(p, design, volumes);
     for (const piece of details) part(piece, piece.detail);
@@ -786,9 +876,10 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     add(mats.stone, sign.x - Math.sin(sign.yaw) * .13, sign.y, sign.z - Math.cos(sign.yaw) * .13, sign.w + .24, sign.h + .2, .18, sign.yaw, colors.dark, false);
     add(buildingSigns, sign.x, sign.y, sign.z, sign.w, sign.h, 1, sign.yaw, undefined, false, 'plane', 0, 0, sign.uv);
   }
-  function buildRoad(s, add) {
+  function buildRoad(s, add, shadeBodies) {
     const f = roadFrame(s); if (f.flatLength < .01) return;
     const roll = -Math.atan(s.crossSlope ?? 0), high = elevated(s);
+    if (!high) shadeBodies.push({ x: f.x, z: f.z, yaw: f.yaw, w: s.width + 12, d: f.flatLength + 3 });
     // Curved segments overlap far enough for the outside driving lane to stay
     // on the deck. Metadata specifies horizontal extension at each endpoint.
     for (const solid of roadSolidRecipes(s)) {
@@ -890,15 +981,23 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     for (let i = 0; i <= count; i++) rail((i / count - .5) * (p.length - .13), 0, p.w * .72, .85, .12, 0x37424a);
   }
   stream.populate = cell => {
-    const lights = cell.streetLights = [];
-    const add = (mat, x, y, z, w, h, d, yaw = 0, tint, detail = false, shape = 'box', pitch = 0, roll = 0, uvRect = null, windowSeed = null) => stream.add(mat, x, y, z, w, h, d, yaw, tint, detail, shape, cell, pitch, roll, uvRect, windowSeed);
+    const lights = cell.streetLights = [], shadeBodies = cell.shadeBodies = [];
+    const add = (mat, x, y, z, w, h, d, yaw = 0, tint, detail = false, shape = 'box', pitch = 0, roll = 0, uvRect = null, windowSeed = null, grid = null) =>
+      stream.add(mat, x, y, z, w, h, d, yaw, tint, detail, shape, cell, pitch, roll, uvRect, windowSeed, grid);
+    const contact = (p, w, d) => {
+      const height = (x, z) => { const q = localPoint(p, x, z); return terrainHeight(q.x, q.z); };
+      const pitch = Math.atan2(height(0, -d / 2) - height(0, d / 2), d);
+      const roll = Math.atan2(height(w / 2, 0) - height(-w / 2, 0), w);
+      add(mats.contact, p.x, height(0, 0) - .023, p.z, w, 1, d, p.yaw, undefined, true, 'groundPatch', pitch, roll);
+    };
     for (const block of metropolis.area(cell.x, cell.z, cell.x + CHUNK_SIZE, cell.z + CHUNK_SIZE)) {
-      for (const p of block.buildings) if (inCell(p, cell)) buildBuilding(p, add, lights);
+      for (const p of block.buildings) if (inCell(p, cell)) buildBuilding(p, add, lights, shadeBodies);
       for (const p of block.trees) if (inCell(p, cell)) for (const part of treeParts(p)) {
         const mat = part.shape.endsWith('Trunk') ? mats.bark
           : part.shape === 'box' || part.shape === 'circle' ? mats.stone : mats.foliage;
         add(mat, part.x, part.y, part.z, part.w, part.h, part.d, part.yaw ?? 0, part.tint, part.detail, part.shape, part.pitch ?? 0, part.roll ?? 0);
         if (p.source === 'street' && part.shape.endsWith('Trunk')) {
+          contact(p, 2.62, 2.62);
           if (p.festoon) festoon(part, treeParts(p.festoon)[0], mats, add, lights);
           add(mats.glow,p.x,p.y+.342,p.z,1.067,.033,1.067,0,0xffbe75,true,'circle');
           for (let i=0; i<3; i++) {
@@ -915,21 +1014,26 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
         add(terrain.grass, p.x, p.y, p.z, p.w, p.h, p.d, 0, p.tint, false, p.shape, p.pitch, p.roll);
       }
       for (const p of block.props) if (inCell(p, cell)) {
+        contact(p, (p.w ?? .32) * 1.45 + .84, (p.d ?? p.w ?? .32) * 1.45 + .84);
         if (p.kind === 'lamp') {
           lights.push({ x: p.x, y: p.y, z: p.z, tint: 0xffdcac, radius: 7, power: .48 });
           add(mats.metal, p.x, p.y, p.z, 1, 1, 1, p.yaw, colors.dark, true, 'lampBody');
           add(mats.glow, p.x, p.y, p.z, 1, 1, 1, p.yaw, 0xfff0d4, true, 'lampGlow');
           add(mats.lampPool, p.x, p.y + .05, p.z, 11, 11, 1, p.yaw, undefined, true, 'plane', -Math.PI / 2);
+          // Crossed soft atmospheric mist planes around the luminaire head (visible at dusk & night rain)
+          const hx = p.x - Math.sin(p.yaw) * 0.55, hz = p.z - Math.cos(p.yaw) * 0.55;
+          add(mats.lampHalo, hx, p.y + 8.18, hz, 3.6, 3.6, 1, p.yaw, undefined, true, 'plane');
+          add(mats.lampHalo, hx, p.y + 8.18, hz, 3.6, 3.6, 1, p.yaw + Math.PI / 2, undefined, true, 'plane');
         } else if (p.kind === 'bollard') {
           add(mats.metal, p.x, p.y + p.h / 2, p.z, p.w, p.h, p.w, p.yaw, 0x3b4d59, true, 'bollard');
           add(mats.glow, p.x, p.y + .755, p.z, .175, .048, .175, p.yaw, 0xffb25b, true, 'circle');
           add(mats.metal, p.x, p.y + .028, p.z, .28, .14, .28, p.yaw, 0x4e5659, true, 'circle');
-        } else {
+        } else if (p.kind === 'cargo') {
           add(mats.stone, p.x, (p.minY + p.maxY) / 2, p.z, p.w, p.maxY - p.minY, p.d, p.yaw, p.tint, true);
           for (let i = -2; i <= 2; i++) {
             const rib = localPoint(p, i * 1.1, 1.26); add(mats.metal, rib.x, p.y + 1.25, rib.z, .06, 2.3, .04, p.yaw, colors.dark, true);
           }
-        }
+        } else drawFurniture(p, mats, add, lights);
       }
       for (const p of block.infrastructure) if (inCell(p, cell)) {
         if (p.kind === 'embankment') add(mats.stone, p.x, p.y, p.z, p.w, p.h, p.length, p.yaw, 0x667b82, false, 'box', p.pitch, p.roll);
@@ -948,7 +1052,7 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
         } else if (p.kind === 'rail') buildRail(p, add);
       }
     }
-    for (const s of masterPlan.roadIndex.query(cell.x - 48, cell.z - 48, cell.x + CHUNK_SIZE + 48, cell.z + CHUNK_SIZE + 48)) if (inCell(center(s), cell)) buildRoad(s, add);
+    for (const s of masterPlan.roadIndex.query(cell.x - 48, cell.z - 48, cell.x + CHUNK_SIZE + 48, cell.z + CHUNK_SIZE + 48)) if (inCell(center(s), cell)) buildRoad(s, add, shadeBodies);
     for (const s of masterPlan.supports ?? []) {
       const p = s.a ? center(s) : s;
       if (inCell(p, cell)) buildSupport(s, add);
@@ -981,22 +1085,46 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
   // Everything this city put in the scene, and the materials and textures it made.
   function setAtmosphere(state) {
     if (!state) return;
-    if (mats.road.userData.wetnessUniform) mats.road.userData.wetnessUniform.value = state.wetness ?? 0;
-    terrain.paving.userData.wetnessUniform.value = state.wetness;
-    mats.advert.color.setScalar(state.rain ? 1.35 : 1.8);
-    mats.glow.color.setScalar(1.85 + state.windowGlow * 1.85);
-    mats.lettering.color.setScalar(2.2 + state.windowGlow);
-    buildingSigns.color.setScalar(1.45);
+    const wet = state.wetness ?? 0;
+    const raining = state.rain ? 1.0 : 0.0;
+    const sunPos = state.sunPosition ?? [-45, 85, 25];
+    const sunLen = Math.hypot(sunPos[0], sunPos[1], sunPos[2]) || 1;
+    const sx = sunPos[0] / sunLen, sy = sunPos[1] / sunLen, sz = sunPos[2] / sunLen;
+    shade.setSun(sx, sy, sz, state.id === 'night' ? 0 : state.id === 'dusk' ? .77 : .89);
+    if (mats.road.userData.wetnessUniform) mats.road.userData.wetnessUniform.value = wet;
+    if (mats.road.userData.rainUniform) mats.road.userData.rainUniform.value = raining;
+    terrain.paving.userData.wetnessUniform.value = wet;
+    if (terrain.paving.userData.rainUniform) terrain.paving.userData.rainUniform.value = raining;
+    if (mats.stone.userData.wetnessUniform) mats.stone.userData.wetnessUniform.value = wet;
+    if (mats.bark.userData.wetnessUniform) mats.bark.userData.wetnessUniform.value = wet;
+    if (mats.foliage.userData.wetnessUniform) mats.foliage.userData.wetnessUniform.value = wet;
+    if (mats.foliage.userData.sunDirUniform) mats.foliage.userData.sunDirUniform.value.set(sx, sy, sz);
+    if (mats.foliage.userData.sunColorUniform && state.sunColor) mats.foliage.userData.sunColorUniform.value.set(...state.sunColor);
+    if (mats.foliage.userData.sunPowerUniform) mats.foliage.userData.sunPowerUniform.value = state.sunPower ?? 1.0;
+    if (mats.facade.userData.skyHorizonUniform && state.horizon) mats.facade.userData.skyHorizonUniform.value.set(...state.horizon);
+    if (mats.facade.userData.skyZenithUniform && state.zenith) mats.facade.userData.skyZenithUniform.value.set(...state.zenith);
+    if (water.material.userData.sunDirUniform) water.material.userData.sunDirUniform.value.set(sx, sy, sz);
+    if (water.material.userData.sunColorUniform && state.sunColor) water.material.userData.sunColorUniform.value.set(...state.sunColor);
+    if (water.material.userData.sunPowerUniform) water.material.userData.sunPowerUniform.value = state.sunPower ?? 1.0;
+    if (water.material.userData.horizonUniform && state.horizon) water.material.userData.horizonUniform.value.set(...state.horizon);
+    if (water.material.userData.zenithUniform && state.zenith) water.material.userData.zenithUniform.value.set(...state.zenith);
+    mats.advert.color.setScalar(state.rain ? 1.35 : 1.72);
+    mats.glow.color.setScalar(1.85 + state.windowGlow * 1.75);
+    mats.lettering.color.setScalar(2.15 + state.windowGlow);
+    buildingSigns.color.setScalar(1.42);
     if (mats.facade.userData.windowGlowUniform) mats.facade.userData.windowGlowUniform.value = state.windowGlow ?? 0.3;
     mats.lampPool.opacity = state.lightPool ?? 0;
-    spill.setStrength(state.id === 'daylight' ? .58 : state.id === 'dusk' ? 1.45 : 1.86);
+    mats.lampHalo.opacity = state.id === 'night' ? 0.56 : state.id === 'dusk' ? 0.24 : 0.0;
+    spill.setStrength(state.id === 'daylight' ? .52 : state.id === 'dusk' ? 1.48 : 1.92);
   }
   function tick(dt) {
     if (water.material.userData.timeUniform) water.material.userData.timeUniform.value += dt;
     if (mats.foliage.userData.timeUniform) mats.foliage.userData.timeUniform.value += dt;
+    if (mats.road.userData.timeUniform) mats.road.userData.timeUniform.value += dt;
+    if (terrain.paving.userData.timeUniform) terrain.paving.userData.timeUniform.value += dt;
   }
   function dispose() {
-    windows.dispose(); openings.dispose(); spill.dispose();
+    windows.dispose(); openings.dispose(); spill.dispose(); shade.dispose();
     scene.remove(ground, water, ...signs);
     const materials = new Set([...Object.values(mats), ...Object.values(terrain), pedestrianPaving, buildingSigns, water.material, ...signs.map(sign => sign.material)]);
     for (const geometry of new Set([ground.geometry, water.geometry, ...signs.map(sign => sign.geometry)])) geometry.dispose();
@@ -1010,6 +1138,6 @@ export function createVerticalCity(scene, stream, reservedWorldObjects = []) {
     for (const texture of textures) texture.dispose();
   }
   return { ground, water, signs, dispose, setAtmosphere, tick, materials: mats, ready: street.ready, wayfinding: labels, spatial, metropolis, masterPlan,
-    interiorContextAt, planNear, interiorClip, viewCutaway, windows, openings, spill, spatialFor: context => context ? interiorSpatial(spatial, context, windows) : spatial,
+    interiorContextAt, planNear, interiorClip, viewCutaway, windows, openings, spill, shade, spatialFor: context => context ? interiorSpatial(spatial, context, windows) : spatial,
     mapView: { x: SHOWCASE.x, z: SHOWCASE.z, span: 1200 * CITY_SCALE }, terrainHeight, surfaceHeight: masterPlan.surfaceHeight };
 }

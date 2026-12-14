@@ -26,8 +26,8 @@ const palettes = {
   shadowmarket: { density: .68, evergreen: .2, palmRate: .16, mapleRate: .26 },
   cut: { density: .7, evergreen: .45, palmRate: .10, mapleRate: .18 },
   'north-ridge': { density: .6, evergreen: .6, palmRate: .04, mapleRate: .22 },
-  foundry: { density: .36, evergreen: .6, palmRate: .05, mapleRate: .16 },
-  'void-port': { density: .32, evergreen: .55, palmRate: .18, mapleRate: .14 },
+  foundry: { density: .61, evergreen: .6, palmRate: .05, mapleRate: .16 },
+  'void-port': { density: .55, evergreen: .55, palmRate: .18, mapleRate: .14 },
   'silver-delta': { density: .48, evergreen: .3, palmRate: .34, mapleRate: .18 },
 };
 
@@ -142,7 +142,7 @@ function groundcover(x, z, radius, id, tint) {
 // A global jittered lattice makes open-space planting independent of block load
 // order. Every pocket fits in its own cell, leaving paths between groves.
 export function pocketVegetation({ minX, minZ, maxX, maxZ, plan, lots, anchors, reserved, infrastructure }) {
-  const trees = [], shrubs = [], beds = [], spacing = 28;
+  const trees = [], shrubs = [], beds = [], spacing = 23;
   for (let gx = Math.floor(minX / spacing); gx <= Math.floor(maxX / spacing); gx++) for (let gz = Math.floor(minZ / spacing); gz <= Math.floor(maxZ / spacing); gz++) {
     const id = `grove:${gx}:${gz}`, random = seededRandom(hash(id));
     const x = (gx + .5 + (random() - .5) * .3) * spacing, z = (gz + .5 + (random() - .5) * .3) * spacing;

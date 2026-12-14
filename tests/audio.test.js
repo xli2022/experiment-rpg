@@ -12,7 +12,14 @@ function harness(t) {
     createOscillator() { const oscillator = node(); this.oscillators.push(oscillator); return oscillator; }
     createBiquadFilter() { return node(); }
     createBuffer() { return { getChannelData: () => new Float32Array(20) }; }
-    createBufferSource() { return node(); }
+    sources = [];
+    createBufferSource() {
+      const source = node();
+      source.connect = filter => { source.filter = filter; };
+      this.sources.push(source);
+      return source;
+    }
+    createStereoPanner() { return this.panner = { ...node(), pan: parameter() }; }
     resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
   }
   globalThis.window = { AudioContext };
@@ -60,4 +67,47 @@ test('a browser without Web Audio can start and keep its sound preference withou
   assert.doesNotThrow(() => { audio.init(); audio.shot(); audio.update(20, true); audio.toggle(); audio.init(); });
   assert.equal(audio.context, null);
   assert.equal(audio.enabled, false);
+});
+
+test('traffic follows camera orientation and street sounds recede indoors and pause in menus', t => {
+  const { audio } = harness(t);
+  audio.init();
+  const player = { x: 0, y: 0, z: 0, speed: 0 };
+  const scene = { player, cars: [{ x: 4, y: 0, z: 0, speed: 8, yaw: 0 }], wet: true, yaw: 0, time: 0, dt: .05, height: 0 };
+  const { panner, sources } = audio.context;
+  audio.update(0, false, scene);
+  assert.ok(panner.pan.value > .8);
+  const rain = sources[2].filter;
+  const outside = rain.frequency.value;
+  player.interior = { inside: true };
+  audio.update(0, false, { ...scene, yaw: Math.PI });
+  assert.ok(panner.pan.value < -.8);
+  assert.ok(rain.frequency.value < outside);
+  audio.update(0, false);
+  assert.equal(panner.pan.value, 0);
+});
+
+test('walking impacts follow distance, stop in air, and land only once', t => {
+  const { audio } = harness(t);
+  audio.init();
+  const player = { x: 0, y: 0, z: 0, speed: 3, jumpPhase: '' };
+  const frame = { player, cars: [], yaw: 0, time: 0, dt: .05, height: 0 };
+  const sources = audio.context.sources;
+  const voices = sources.length;
+  const walk = driving => { for (let i = 0; i < 8; i++) audio.update(0, driving, frame); };
+  walk(true);
+  assert.equal(sources.length, voices);
+  walk(false);
+  assert.equal(sources.length, voices + 2);
+  const dry = sources.at(-1).filter.frequency.value;
+  player.jumpPhase = 'fall';
+  walk(false);
+  assert.equal(sources.length, voices + 2);
+  player.jumpPhase = 'land'; frame.wet = true;
+  walk(false);
+  assert.equal(sources.length, voices + 4);
+  assert.ok(sources.at(-1).filter.frequency.value > dry);
+  audio.toggle(); player.jumpPhase = '';
+  walk(false);
+  assert.equal(sources.length, voices + 4);
 });

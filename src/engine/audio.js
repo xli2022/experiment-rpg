@@ -1,3 +1,5 @@
+import { createAmbience } from './ambience.js';
+
 // All sounds are synthesized locally. The start/input gesture initializes audio;
 // enabling the preference alone never creates a context or starts playback.
 export class GameAudio {
@@ -13,11 +15,7 @@ export class GameAudio {
       this.engineFilter = this.context.createBiquadFilter(); this.engineFilter.type = 'lowpass'; this.engineFilter.frequency.value = 170;
       this.engineGain = this.context.createGain(); this.engineGain.gain.value = 0;
       this.engine.connect(this.engineFilter); this.engineFilter.connect(this.engineGain); this.engineGain.connect(this.master); this.engine.start();
-      const buffer = this.context.createBuffer(1, this.context.sampleRate * 2, this.context.sampleRate);
-      const data = buffer.getChannelData(0); for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * .07;
-      const noise = this.context.createBufferSource(); noise.buffer = buffer; noise.loop = true;
-      const filter = this.context.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 550;
-      noise.connect(filter); filter.connect(this.master); noise.start();
+      this.ambience = createAmbience(this.context, this.master);
     }
     if (this.context.state === 'suspended') this.context.resume().catch(() => {});
   }
@@ -48,9 +46,10 @@ export class GameAudio {
     source.connect(filter); filter.connect(gain); gain.connect(this.master); source.start();
     for (let k = 0; k < 5; k++) setTimeout(() => this.tone(2600 + Math.random() * 3000, .05 + Math.random() * .08, 'sine', .06, 1800 + Math.random() * 1500), 60 + k * 45 + Math.random() * 50);
   }
-  update(speed, active) {
+  update(speed, active, frame) {
     if (!this.context) return;
     const now = this.context.currentTime;
+    this.ambience(this.enabled ? frame : null, active);
     this.engine.frequency.setTargetAtTime(38 + Math.abs(speed) * 3, now, .1);
     this.engineGain.gain.setTargetAtTime(active && this.enabled ? .14 + Math.abs(speed) * .007 : 0, now, .12);
   }

@@ -19,7 +19,7 @@ test.before(async () => {
   const fallback = { ...WORLD_GEOMETRY };
   await loadWorldModels({ loadAsync: async url => (await readModel(url.replace('/models/', ''))).asset });
   for (const [key, geometry] of Object.entries(WORLD_GEOMETRY)) {
-    if (['box', 'plane', 'hexagon', 'circle', 'terraceGarden'].includes(key)) continue;
+    if (['box', 'plane', 'groundPatch', 'canopyCanvas', 'hexagon', 'circle', 'terraceGarden'].includes(key)) continue;
     assert.ok(fallback[key] && fallback[key] !== geometry, `Missing world geometry for ${key}`);
     assert.equal(geometry.attributes.color.count, geometry.attributes.position.count, key);
   }

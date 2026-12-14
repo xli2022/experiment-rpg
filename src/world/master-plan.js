@@ -32,6 +32,7 @@ export const SHOWCASE = Object.freeze({
   meeting: { ...scalePosition(authored.SHOWCASE.meeting), elevation: authored.SHOWCASE.meeting.elevation * CITY_SCALE },
   transit: scalePosition(authored.SHOWCASE.transit),
 });
+export const PROMENADE = Object.freeze({ x: SHOWCASE.x - 72, z: SHOWCASE.z - 20 });
 
 function segmentRecord(a, b, width, data = {}) {
   const pad = width / 2;

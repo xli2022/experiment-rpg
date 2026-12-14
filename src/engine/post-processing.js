@@ -6,8 +6,9 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // Work on the linear opaque scene, before bloom. Its depth and the wet-surface
-// weight in alpha give us contact shading and reflections without a second
-// geometry pass, extra lights, or a mirrored render of the city.
+// weight in alpha give us dual-scale ambient occlusion, perturbed reflections,
+// directional Mie/Rayleigh aerial perspective and subtle optical sharpening
+// without a second geometry pass or extra lights.
 const vertexShader = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const sceneDepth = `
     uniform sampler2D tDepth;
@@ -22,56 +23,63 @@ const sceneDepth = `
     }
 `;
 
-// Compute the spiral at half resolution, writing both occlusion and the
-// receiver depth. Upsampling across a silhouette would darken the sky or
-// put a halo around a person standing in front of a bright wall.
+// Dual-scale horizon ambient occlusion at half resolution (tight contact crevices +
+// medium architectural corner grounding), storing both occlusion and receiver depth
+// for halo-free bilateral upsampling.
 class ContactPass extends ShaderPass {
   constructor(depth, projection) {
     super({
       uniforms: { tDepth: { value: null }, uProjection: { value: null } },
       vertexShader,
       fragmentShader: sceneDepth + `
-    // Snap the ray and its depth to the same source texel. At exactly
-    // half resolution, unsnapped rays lie on neighbouring texel boundaries.
     vec3 pointAt(vec2 uv, vec2 lens) {
       vec2 size = vec2(textureSize(tDepth, 0));
-      return viewPoint((floor(uv * size) + .5) / size, lens);
+      vec2 clamped = clamp(uv, vec2(0.001), vec2(0.999));
+      return viewPoint((floor(clamped * size) + .5) / size, lens);
     }
     float occlusion(vec2 center, vec3 p, vec3 n, vec2 lens, float jitter) {
-      // Rotated spiral in a bounded view-space neighbourhood. Samples on
-      // the receiver's own plane and behind the silhouette contribute zero.
       float angle = jitter * 6.2831853;
       vec2 arm = vec2(cos(angle), sin(angle));
-      vec2 radius = lens * min(.38 / -p.z, .055);
-      float sum = 0.0;
-      for (int i = 0; i < 12; ++i) {
-        float r = (float(i) + .75) / 12.0;
-        vec3 delta = pointAt(center + arm * radius * r * r, lens) - p;
-        float square = dot(delta, delta);
-        float facing = (dot(n, delta) - .008) * inversesqrt(square + .0001);
-        sum += max(facing - .08, 0.0) * max(1.0 - square * 1.3, 0.0);
-        arm = mat2(-.73737, .67549, -.67549, -.73737) * arm;
+      float z = -p.z;
+      vec2 nearRad = lens * min(0.42 / z, 0.052);
+      vec2 wideRad = lens * min(1.85 / z, 0.135);
+      float nearSum = 0.0;
+      float wideSum = 0.0;
+      for (int i = 0; i < 8; ++i) {
+        float r = (float(i) + 0.65) / 8.0;
+        vec3 dn = pointAt(center + arm * nearRad * r * r, lens) - p;
+        float sqN = dot(dn, dn);
+        float faceN = (dot(n, dn) - 0.007) * inversesqrt(sqN + 0.0001);
+        nearSum += max(faceN - 0.07, 0.0) * max(1.0 - sqN * 1.15, 0.0);
+
+        vec3 dw = pointAt(center + arm * wideRad * (0.25 + 0.75 * r), lens) - p;
+        float sqW = dot(dw, dw);
+        float faceW = (dot(n, dw) - 0.022) * inversesqrt(sqW + 0.0001);
+        wideSum += max(faceW - 0.14, 0.0) * max(1.0 - sqW * 0.14, 0.0);
+
+        arm = mat2(-0.73737, 0.67549, -0.67549, -0.73737) * arm;
       }
-      return min(.60, sum * .222) * (1.0 - smoothstep(18.0, 52.0, -p.z));
+      float ao = min(0.56, nearSum * 0.25) + min(0.28, wideSum * 0.095);
+      return min(0.68, ao) * (1.0 - smoothstep(26.0, 74.0, z));
     }
 
       void main() {
         vec2 lens = vec2(uProjection[0][0], uProjection[1][1]);
-        vec2 center = (2. * gl_FragCoord.xy - .5) / vec2(textureSize(tDepth,0));
+        vec2 center = (2. * gl_FragCoord.xy - .5) / vec2(textureSize(tDepth, 0));
         vec3 p = viewPoint(center, lens);
         vec3 n = normalize(cross(dFdx(p), dFdy(p)));
         float shade = 0.;
-        if (-p.z < 52.) shade = occlusion(center,p,n,lens,noise(gl_FragCoord.xy));
-        gl_FragColor = vec4(shade,-p.z,0.,1.);
+        if (-p.z < 74.) shade = occlusion(center, p, n, lens, noise(gl_FragCoord.xy));
+        gl_FragColor = vec4(shade, -p.z, 0., 1.);
       }`,
     });
     this.uniforms.tDepth.value = depth;
     this.uniforms.uProjection.value = projection;
-    this.target = new THREE.WebGLRenderTarget(1,1,{ format: THREE.RGFormat, type: THREE.HalfFloatType, depthBuffer: false });
+    this.target = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RGFormat, type: THREE.HalfFloatType, depthBuffer: false });
     this.target.texture.name = 'Contact shading and depth';
     this.needsSwap = false;
   }
-  setSize(w,h) { this.target.setSize(Math.ceil(w/2), Math.ceil(h/2)); }
+  setSize(w, h) { this.target.setSize(Math.ceil(w / 2), Math.ceil(h / 2)); }
   render(renderer, write, read) { super.render(renderer, this.target, read); }
   dispose() { this.target.dispose(); super.dispose(); }
 }
@@ -84,35 +92,45 @@ const StreetShader = {
     uProjection: { value: null },
     uCameraWorld: { value: null },
     uFogColor: { value: null },
+    uSunDir: { value: new THREE.Vector3(-45, 85, 25).normalize() },
+    uSunColor: { value: new THREE.Vector3(1.0, 0.93, 0.80) },
+    uSunPower: { value: 1.0 },
+    uNight: { value: 0.0 },
     uSpeedBlur: { value: 0 },
   },
   vertexShader,
   fragmentShader: sceneDepth + `
     uniform sampler2D tDiffuse, tContact;
-    uniform float uSpeedBlur;
+    uniform float uSpeedBlur, uSunPower, uNight;
     uniform mat4 uCameraWorld;
-    uniform vec3 uFogColor;
+    uniform vec3 uFogColor, uSunDir, uSunColor;
 
     float contactShadow(float z) {
-      vec2 stepUv = 1. / vec2(textureSize(tContact,0));
+      vec2 stepUv = 1. / vec2(textureSize(tContact, 0));
       vec2 result = vec2(0.);
-      for (int i=-1; i<=1; ++i) for (int j=-1; j<=1; ++j) {
-        vec2 tap = texture2D(tContact, vUv+vec2(i,j)*stepUv*.81).rg;
-        float weight = (i == 0 && j == 0 ? 2. : 1.) / (1.+abs(z-tap.g)*30.);
-        result += vec2(tap.r,1.)*weight;
+      for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+        vec2 tap = texture2D(tContact, vUv + vec2(i, j) * stepUv * .85).rg;
+        float weight = (i == 0 && j == 0 ? 2.2 : 1.0) / (1. + abs(z - tap.g) * 26.0);
+        result += vec2(tap.r, 1.) * weight;
       }
-      return result.x / max(1.,result.y);
+      return result.x / max(1., result.y);
     }
+
     vec3 streetReflection(vec3 col, vec3 p, vec3 n, vec2 lens, float jitter, float gloss) {
-      vec3 ray = reflect(normalize(p), n);
-      if (ray.z > -.06) return col;
-      vec3 end = p + ray * 60.0;
+      // Subtle world-space surface undulation so wet-street SSR shimmers naturally across
+      // stone pavers & asphalt micro-slope instead of looking like an artificial flat mirror.
+      vec3 worldP = (uCameraWorld * vec4(p, 1.0)).xyz;
+      float micro = sin(worldP.x * 3.1 + worldP.z * 2.7) * cos(worldP.z * 4.3 - worldP.x * 1.9);
+      float pertAmt = (1.0 - gloss * 0.55) * 0.011;
+      vec3 pn = normalize(n + vec3(micro * pertAmt, 0.0, sin(worldP.x * 5.7 - worldP.z * 4.1) * pertAmt));
+      vec3 ray = reflect(normalize(p), pn);
+      if (ray.z > -.04) return col;
+      vec3 end = p + ray * 85.0;
       vec2 span = .5 * (end.xy / -end.z * lens + 1.0) - vUv;
-      // Interpolate reciprocal depth along the projected ray. Reject hits
-      // behind a foreground silhouette, then refine the first crossing.
       float prev = 0.0;
-      for (int i = 1; i <= 14; ++i) {
-        float t = (float(i) - .28 + .08 * jitter) / 14.0;
+      for (int i = 1; i <= 20; ++i) {
+        float u = (float(i) - 0.30 + 0.14 * jitter) / 20.0;
+        float t = u * u * 0.35 + u * 0.65;
         vec2 uv = vUv + span * t;
         float edge = max(abs(uv.x - .5), abs(uv.y - .5));
         if (edge > .5) break;
@@ -120,7 +138,7 @@ const StreetShader = {
         float gap = z - depth(uv);
         if (gap > 0.0) {
           float thickness = z + 1.0 / mix(1.0 / p.z, 1.0 / end.z, prev);
-          if (gap > thickness + .45) break;
+          if (gap > thickness + .55) break;
           for (int j = 0; j < 4; ++j) {
             float mid = .5 * (prev + t);
             float testZ = -1.0 / mix(1.0 / p.z, 1.0 / end.z, mid);
@@ -128,33 +146,57 @@ const StreetShader = {
             else prev = mid;
           }
           vec2 hit = vUv + span * t;
-          vec2 blur = vec2(.0022,.016) * (1.0 - gloss * .72);
-          vec3 reflected = texture2D(tDiffuse, hit).rgb * .32
-            + (texture2D(tDiffuse, hit - blur).rgb + texture2D(tDiffuse, hit + blur).rgb) * .15
-            + (texture2D(tDiffuse, hit - vec2(0.,blur.y*.46)).rgb
-            + texture2D(tDiffuse, hit + vec2(0.,blur.y*.46)).rgb) * .19;
-          float visibility = (1.0 - smoothstep(.39, .5, edge)) * (1.0 - smoothstep(.82, 1.0, t));
-          return mix(col, min(reflected, vec3(2.5)), gloss * visibility);
+          // Anisotropic vertical wet-street reflection stretch + softer far blur
+          float roughBlur = (1.0 - gloss * 0.68) * (0.65 + 0.75 * t);
+          vec2 blur = vec2(.0018, .022) * roughBlur;
+          vec3 reflected = texture2D(tDiffuse, hit).rgb * .30
+            + (texture2D(tDiffuse, clamp(hit - blur, 0.001, 0.999)).rgb
+             + texture2D(tDiffuse, clamp(hit + blur, 0.001, 0.999)).rgb) * .16
+            + (texture2D(tDiffuse, clamp(hit - vec2(0., blur.y * .45), 0.001, 0.999)).rgb
+             + texture2D(tDiffuse, clamp(hit + vec2(0., blur.y * .45), 0.001, 0.999)).rgb) * .19;
+          float visibility = (1.0 - smoothstep(.38, .5, edge)) * (1.0 - smoothstep(.80, 1.0, t));
+          return mix(col, min(reflected, vec3(2.8)), gloss * visibility);
         }
         prev = t;
       }
       return col;
     }
+
     void main(){
       vec4 base = texture2D(tDiffuse, vUv);
       vec3 col = base.rgb;
+      vec2 texel = 1.0 / vec2(textureSize(tDiffuse, 0));
       vec2 lens = vec2(uProjection[0][0], uProjection[1][1]);
       vec3 p = viewPoint(vUv, lens);
       vec3 n = normalize(cross(dFdx(p), dFdy(p)));
       float jitter = noise(gl_FragCoord.xy);
-      if (-p.z < 52.0) {
-        float shade = contactShadow(-p.z);
-        col *= 1.0 - shade;
-        if (base.a < .985 && -p.z < 32.0) {
-          float gloss = (1.0 - base.a) * (1.0 - smoothstep(18.0, 32.0, -p.z));
+      float zDist = -p.z;
+
+      // Subtle contrast-adaptive luma micro-sharpening on foreground/midground geometry
+      // brings out masonry, leaf serrations, fabric weave & typography cleanly.
+      if (zDist < 120.0 && uSpeedBlur <= 0.004) {
+        vec3 cN = texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb;
+        vec3 cS = texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb;
+        vec3 cE = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb;
+        vec3 cW = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb;
+        vec3 avg = (cN + cS + cE + cW) * 0.25;
+        vec3 diff = col - avg;
+        // Clamp sharpening delta to prevent ringing/haloing on high-contrast HDR edges
+        vec3 softDiff = clamp(diff, vec3(-0.08), vec3(0.08));
+        col = max(vec3(0.0), col + softDiff * 0.26 * (1.0 - smoothstep(45.0, 120.0, zDist)));
+      }
+
+      if (zDist < 74.0) {
+        float shade = contactShadow(zDist);
+        // Preserve warm ambient tint inside shadows rather than crushing purely black
+        vec3 aoTint = mix(vec3(1.0 - shade), vec3(1.0 - shade * 0.88, 1.0 - shade * 0.94, 1.0 - shade * 1.0), 0.35);
+        col *= aoTint;
+        if (base.a < .985 && zDist < 54.0) {
+          float gloss = (1.0 - base.a) * (1.0 - smoothstep(28.0, 54.0, zDist));
           col = streetReflection(col, p, n, lens, jitter, gloss);
         }
       }
+
       if (uSpeedBlur > 0.004) {
         vec2 dir = vUv - vec2(0.5, 0.52);
         float dist = length(dir);
@@ -168,15 +210,32 @@ const StreetShader = {
         }
         col = mix(col, acc * 0.125, 0.78);
       }
-      // A shallow layer of marine haze catches more sky light along the
-      // horizon. Use the world ray to keep it level as the camera pitches.
-      if (-p.z > 14.) {
-        float elevation = abs((mat3(uCameraWorld) * normalize(p)).y);
-        float optical = (1. - smoothstep(.02, .53, elevation)) * smoothstep(14., 142., -p.z);
-        float sun = smoothstep(.08, .35, uFogColor.r);
-        vec3 scatter = uFogColor * mix(vec3(.95,1.43,1.66),vec3(1.73,1.24,.94),sun);
-        col = mix(col, scatter, optical * .255);
+
+      // Height-stratified coastal aerial perspective + directional Mie solar scattering.
+      // Low streets hold marine mist while tall skyscraper crowns rise into cleaner air.
+      if (zDist > 16.0 && zDist < 620.0) {
+        vec3 worldRay = normalize(mat3(uCameraWorld) * normalize(p));
+        vec3 worldPos = (uCameraWorld * vec4(p, 1.0)).xyz;
+        float elevation = abs(worldRay.y);
+        float heightStrat = exp(-max(worldPos.y - 4.0, 0.0) * 0.011);
+        float optical = (1.0 - smoothstep(0.01, 0.48, elevation))
+          * smoothstep(16.0, 185.0, zDist) * (0.42 + 0.58 * heightStrat);
+        float sunAlign = max(dot(worldRay, normalize(uSunDir)), 1e-4);
+        float miePhase = pow(sunAlign, 5.0) * 0.55 + pow(sunAlign, 18.0) * 0.45;
+        vec3 rayleighHaze = uFogColor * mix(vec3(0.95, 1.18, 1.38), vec3(1.22, 1.06, 0.96), uSunPower);
+        vec3 mieGlow = uSunColor * miePhase * (0.42 + 0.55 * uSunPower) * (1.0 - 0.72 * uNight);
+        vec3 scatter = rayleighHaze + mieGlow;
+        col = mix(col, scatter, clamp(optical * 0.28, 0.0, 0.52));
       }
+
+      // Ultra-subtle optical lens vignette (gentle 7% corner framing)
+      vec2 q = vUv * 2.0 - 1.0;
+      float vig = 1.0 - dot(q, q) * 0.055;
+      col *= clamp(vig, 0.88, 1.0);
+      // Guard against non-finite values ever propagating into separable bloom blurs
+      if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
+      col = clamp(col, vec3(0.0), vec3(16.0));
+
       gl_FragColor = vec4(col, 1.0);
     }`,
 };
@@ -199,7 +258,7 @@ export function createPostProcessing(renderer, scene, camera) {
   sceneBuffer.samples = Math.min(4, renderer.capabilities.maxSamples);
   sceneBuffer.depthTexture = new THREE.DepthTexture(sceneBuffer.width, sceneBuffer.height);
   const renderPass = new RenderPass(scene, camera);
-  const bloom = new UnrealBloomPass(size, .285, .52, 1.08);
+  const bloom = new UnrealBloomPass(size, .29, .58, 1.08);
   const contact = new ContactPass(sceneBuffer.depthTexture, camera.projectionMatrix);
   const polish = new ShaderPass(StreetShader);
   polish.uniforms.tContact.value = contact.target.texture;
@@ -220,6 +279,14 @@ export function createPostProcessing(renderer, scene, camera) {
   return {
     composer,
     bloom,
+    setAtmosphere(state, sunDir) {
+      if (!state) return;
+      if (sunDir) polish.uniforms.uSunDir.value.copy(sunDir).normalize();
+      if (state.sunColor) polish.uniforms.uSunColor.value.set(...state.sunColor);
+      polish.uniforms.uSunPower.value = state.sunPower ?? 1.0;
+      polish.uniforms.uNight.value = state.nightFactor ?? 0.0;
+      bloom.strength = state.id === 'night' ? 0.34 : state.id === 'dusk' ? 0.31 : 0.25;
+    },
     setSize(width, height, ratio) {
       composer.setPixelRatio(ratio);
       composer.setSize(width, height);

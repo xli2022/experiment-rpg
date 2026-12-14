@@ -8,6 +8,7 @@ import { buildingVolumes } from '../src/world/building-design.js';
 import { buildingBoxGeometry, buildingPrismGeometry } from '../src/world/building-geometry.js';
 import { createFacadeMaterial, facadeUV } from '../src/world/building-materials.js';
 import { FACADE_PANES, FACADE_BAY, FACADE_STOREY, FACADE_PIXELS, facadeWalls, wallPanes, wallPoint, paneAt, createBrokenWindows } from '../src/world/facade-windows.js';
+import { BAY_PATTERNS, MIN_WINDOW_STOREY, WINDOW_HEAD_GAP } from '../src/world/facade-grid.js';
 import { createWindowBreakage } from '../src/world/broken-windows.js';
 import { createWindowOpenings, floorOpenings } from '../src/world/window-openings.js';
 import { interiorPlan, floorPlan, levelY, INTERIOR } from '../src/world/interior-plan.js';
@@ -43,8 +44,7 @@ test('the facade atlas lights exactly the panes in the shared table', () => {
 });
 
 test('facade walls count their bays from the corner where the rendered texture starts', () => {
-  // The shader repeats one 2.7 m bay per 60 px across a face's frontage and one
-  // 3.6 m storey up its height; compare with each wall's own measure.
+  // Compare the fitted grid on each face with the vertex UVs.
   for (const shape of ['rectangle', 'hexagon', 'circle']) {
     const p = facadeBuilding(shape), volume = buildingVolumes(p)[0], walls = facadeWalls(p).filter(w => w.volume === 0);
     const geometry = shape === 'rectangle' ? buildingBoxGeometry() : buildingPrismGeometry(shape);
@@ -57,6 +57,7 @@ test('facade walls count their bays from the corner where the rendered texture s
       const outer = wallPoint(a, (shape === 'rectangle' ? 1 - t : t) * a.length);
       assert.ok(Math.hypot(outer.x - local.x, outer.z - local.z) < 1e-5, 'the shader addresses the same directed edge as the floor');
       const frontage = span.getX(i) * volume.w + span.getY(i) * volume.d, u = uv.getX(i) * frontage, v = uv.getY(i) * volume.h;
+      assert.ok(Number.isInteger(a.columns) && Math.abs(a.columns * a.bay - frontage) < 1e-5);
       // The vertex belongs to the wall it lies on whose span covers it at this u.
       const matches = walls.filter(w => Math.abs((local.x - w.start.x) * w.normal.x + (local.z - w.start.z) * w.normal.z) < 1e-6).map(w => {
         const s = (local.x - w.start.x) * w.dir.x + (local.z - w.start.z) * w.dir.z;
@@ -69,6 +70,35 @@ test('facade walls count their bays from the corner where the rendered texture s
     assert.ok(checked >= 8, `${shape} has side vertices`);
   }
   assert.equal(FACADE_BAY, 2.7); assert.equal(FACADE_STOREY, INTERIOR.storey);
+});
+
+test('solid service bays and low attic strips are not breakable glass', () => {
+  for (const [pattern, sequence] of BAY_PATTERNS.entries()) {
+    const p = { id: 'grid:' + pattern, type: 'apartment', w: 33, d: 26, h: 16, y: 1 };
+    const design = { variant: 2, archetype: 0, surface: 1, bay: 2.75, pattern };
+    const wall = facadeWalls(p, design)[0];
+    assert.equal(wall.columns, 12);
+    const panes = wallPanes(wall, 1);
+    for (let col = 0; col < wall.columns; col++) {
+      const [l, r] = sequence.length ? sequence[col % sequence.length] : FACADE_PANES[1];
+      const pane = panes.find(q => q.col === col);
+      const pos = wallPoint(wall, (col + .5) * wall.bay);
+      const hit = paneAt(p, pos, wall.bottom + FACADE_STOREY + 1.8, 0);
+      if (l === r) {
+        assert.equal(pane, undefined);
+        assert.equal(hit, null);
+      } else {
+        assert.equal(hit.key, pane.key);
+        assert.ok(Math.abs(pane.s0 - (col + l / FACADE_PIXELS) * wall.bay) < 1e-6);
+        assert.ok(Math.abs(pane.s1 - (col + r / FACADE_PIXELS) * wall.bay) < 1e-6);
+      }
+    }
+    assert.deepEqual(wallPanes(wall, 4), []);
+    const height = FACADE_STOREY + MIN_WINDOW_STOREY + .01;
+    const capped = wallPanes({ ...wall, height }, 1);
+    assert.equal(capped.length, panes.length);
+    assert.ok(capped.every(q => q.v1 <= height - WINDOW_HEAD_GAP + 1e-6));
+  }
 });
 
 test('rooms open the panes the facade paints, at the same places and heights', () => {

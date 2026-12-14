@@ -52,3 +52,29 @@ export function buildingPrismGeometry(footprint) {
   geometry.setAttribute('wallEdge', new THREE.Float32BufferAttribute(edges, 2));
   return geometry;
 }
+
+// Folded cloth with a continuous roof, eleven scallops, and triangular
+// returns at each end. Width and projection are fitted to the shop bays.
+export function shopAwningGeometry() {
+  const xyz = [], indices = [];
+  const segments = 44;
+  for (let i = 0; i <= segments; i++) {
+    const x = i / segments - .5, fold = Math.sin(i * Math.PI / 4) ** 2;
+    xyz.push(x,.45,-.5, x,-.16 + fold * .034,.5, x,-.16 + fold * .034,.5, x,-.35 - .10 * fold,.5);
+    if (i < segments) {
+      const a = 4 * i;
+      for (const j of [a, a + 2]) indices.push(j,j+1,j+4, j+4,j+1,j+5);
+    }
+  }
+  for (const x of [-.5,.5]) {
+    const i = xyz.length / 3;
+    xyz.push(x,.45,-.5, x,-.16,.5, x,-.16,-.5);
+    if (x > 0) indices.push(i,i+1,i+2);
+    else indices.push(i,i+2,i+1);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}

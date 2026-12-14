@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { buildingDesign, buildingVolumes, buildingVolumeColliders, buildingDetails } from '../src/world/building-design.js';
 import { createFacadeMaterial, FACADE_STYLES, facadeUV } from '../src/world/building-materials.js';
+import { facadeGrid } from '../src/world/facade-grid.js';
 import { createVerticalCity } from '../src/world/vertical-city.js';
 import { WorldStream, WORLD_GEOMETRY } from '../src/world/world-stream.js';
 import { SHOWCASE } from '../src/world/master-plan.js';
@@ -71,6 +72,24 @@ test('rotated stepped buildings have supported volumes and matching roof collisi
   }
 });
 
+test('projecting signs fit the street tier and residential setbacks have balconies', () => {
+  for (const footprint of ['rectangle', 'circle', 'hexagon']) {
+    let signs = 0, balconies = 0;
+    for (let i = 0; i < 64; i++) {
+      const p = { ...example('apartment', i), footprint, w: 32, d: 32, h: 16 + i * 2 };
+      const base = buildingVolumes(p)[0];
+      for (const part of buildingDetails(p)) {
+        if (part.shape === 'bladeSignBracket') {
+          assert.ok(part.y + part.h / 2 < base.h, 'the blade has a solid wall behind its entire height');
+          signs++;
+        }
+        if (part.shape === 'balconySlab' && part.y > base.h) balconies++;
+      }
+    }
+    assert.ok(signs > 0 && balconies > 0, footprint);
+  }
+});
+
 test('facade atlas banks contain uniform dark/lit panes for per-window shader selection', () => {
   const material = createFacadeMaterial(), { map, emissiveMap } = material;
   try {
@@ -122,7 +141,9 @@ test('facade variants batch by footprint with one shared material and release th
       assert.ok(meshes.length >= 1 && meshes.length <= 3, 'at most one facade draw per footprint, regardless of facade styles');
       assert.equal(new Set(meshes.map(m => m.geometry.name)).size, meshes.length, 'each footprint shares its facade draw');
       for (const mesh of meshes) materials.add(mesh.material);
-      const mesh = meshes.find(m => m.geometry.name === `building-${p.footprint}`), uv = mesh.geometry.attributes.instanceUvRect, seeds = mesh.geometry.attributes.instanceWindowSeed, matrix = new THREE.Matrix4();
+      const mesh = meshes.find(m => m.geometry.name === `building-${p.footprint}`), matrix = new THREE.Matrix4();
+      const { instanceUvRect: uv, instanceWindowSeed: seeds, instanceFacadeGrid: grid } = mesh.geometry.attributes;
+      assert.equal(grid.count, mesh.count);
       assert.equal(uv.count, mesh.count);
       assert.equal(seeds.count, mesh.count);
       assert.ok([...seeds.array].every(seed => Number.isInteger(seed) && seed >= 0 && seed <= 0xffffff), 'seeds survive float instance attributes exactly');
@@ -132,21 +153,25 @@ test('facade variants batch by footprint with one shared material and release th
       for (let i = 0; i < mesh.count; i++) {
         mesh.getMatrixAt(i, matrix);
         const position = new THREE.Vector3().setFromMatrixPosition(matrix);
-        if (!volumes.some(volume => {
-          const location = point(p, volume.x, volume.z);
-          return Math.hypot(position.x - location.x, position.z - location.z) < .001 && Math.abs(position.y - p.y - volume.y) < .001;
-        })) continue;
+        const volume = volumes.find(v => {
+          const location = point(p, v.x, v.z);
+          return Math.hypot(position.x - location.x, position.z - location.z) < .001 && Math.abs(position.y - p.y - v.y) < .001;
+        });
+        if (!volume) continue;
+        assert.deepEqual([grid.getX(i), grid.getY(i), grid.getZ(i), grid.getW(i)], facadeGrid(volume, design));
         assert.deepEqual([uv.getX(i), uv.getY(i), uv.getZ(i), uv.getW(i)], facadeUV(design.surface, design.windowLighting)); found++;
         assert.equal(seeds.getX(i), design.windowSeed, 'all sections carry their building’s stable random seed');
       }
       assert.equal(found, volumes.length, 'every wing and setback uses this building’s facade and lighting profile');
       let disposed = 0; mesh.geometry.addEventListener('dispose', () => disposed++);
-      const expected = [...uv.array], expectedSeeds = [...seeds.array]; stream.release(cell, 0); assert.equal(disposed, 1);
+      const expected = [...uv.array], expectedSeeds = [...seeds.array], expectedGrid = [...grid.array];
+      stream.release(cell, 0); assert.equal(disposed, 1);
       stream.build(cell, 0);
       const rebuilt = cell.groups[0].children.find(m => m.material.name === 'vertical-facade' && m.geometry.name === mesh.geometry.name);
       assert.equal(rebuilt.material, mesh.material);
       assert.deepEqual([...rebuilt.geometry.attributes.instanceUvRect.array], expected);
       assert.deepEqual([...rebuilt.geometry.attributes.instanceWindowSeed.array], expectedSeeds, 'streaming does not reshuffle the lights');
+      assert.deepEqual([...rebuilt.geometry.attributes.instanceFacadeGrid.array], expectedGrid, 'setbacks retain their window layout');
     }
     assert.equal(materials.size, 1); assert.ok(tiles.size >= 4, 'nearby streets visibly use multiple finishes at the shell LOD');
   } finally { stream.dispose(); }

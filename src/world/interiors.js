@@ -322,7 +322,21 @@ export function createInteriors(scene, city) {
     surface: surfaceMaterial(surfaceMap, daylight),
     graphics: new THREE.MeshBasicMaterial({ map: art, vertexColors: true, side: THREE.DoubleSide }),
     fixture: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: THREE.DoubleSide }),
-    glass: new THREE.MeshBasicMaterial({ color: 0x9fc4d6, transparent: true, opacity: .095, depthWrite: false, side: THREE.DoubleSide }),
+    glass: (() => {
+      const gm = new THREE.MeshBasicMaterial({ color: 0x9fc4d6, transparent: true, opacity: .10, depthWrite: false, side: THREE.DoubleSide });
+      gm.onBeforeCompile = shader => {
+        shader.vertexShader = 'varying vec3 vIntGlassView;\n' + shader.vertexShader
+          .replace('#include <project_vertex>', '#include <project_vertex>\nvIntGlassView = mvPosition.xyz;');
+        shader.fragmentShader = 'varying vec3 vIntGlassView;\n' + shader.fragmentShader
+          .replace('#include <color_fragment>', `#include <color_fragment>
+            vec3 gn = normalize(cross(dFdx(vIntGlassView), dFdy(vIntGlassView)) + vec3(0., 0., 1e-5));
+            float gf = pow(max(1.0 - clamp(abs(dot(gn, normalize(-vIntGlassView))), 0.0, 1.0), 1e-4), 3.6);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.88, 0.96), gf * 0.72);
+            diffuseColor.a = clamp(0.065 + gf * 0.34, 0.0, 0.44);`);
+      };
+      gm.customProgramCacheKey = () => 'interior-window-fresnel-v1';
+      return gm;
+    })(),
     leaf: leafMaterial(false, surfaceMap),
     glassLeaf: leafMaterial(true, surfaceMap),
     shard: new THREE.MeshBasicMaterial({ color: 0xc6dde6, transparent: true, opacity: .5, depthWrite: false, side: THREE.DoubleSide }),

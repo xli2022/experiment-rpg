@@ -144,7 +144,7 @@ export function createTraffic({ scene, world, assets, quality = 'high' }) {
     get time() { return time; },
     signals: { state: (node, approach) => signalState(node, approach, time), walk: (node, approach) => walkState(node, approach, time) },
     /** Advance traffic. `vehicle` is the car the player drives (if any); `range` is the visible actor range. */
-    update(dt, { player, vehicle = null, camera = null, range = 65 }) {
+    update(dt, { player, vehicle = null, camera = null, range = 65, deferVehicleSync = false }) {
       onFoot = !vehicle;
       dt = clamp(dt, 0, .1); time += dt;
       if (camera) { camera.updateMatrixWorld(); projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); frustum.setFromProjectionMatrix(projection); }
@@ -153,9 +153,10 @@ export function createTraffic({ scene, world, assets, quality = 'high' }) {
       vehicles.update(dt, { time, bodies: bodies(player, vehicle), walkers: people(player, vehicle), crossings: pedestrians.crossings() });
       pedestrians.update(dt, { player, onFoot: !vehicle, camera, radius: range, time, cars: owned.length ? [...cars, ...owned] : cars, population });
       props.update(time, player);
-      vehicles.sync(time);
+      if (!deferVehicleSync) vehicles.sync(time);
       first = false;
     },
+    syncVehicles() { vehicles.sync(time); },
     /** A slow or stopped traffic car within reach of `point`, for an E-press hijack. */
     hijackable(point, reach = 3.6) {
       let best = null, distance = reach;
@@ -174,6 +175,7 @@ export function createTraffic({ scene, world, assets, quality = 'high' }) {
       return { hit: true, hitsRemaining, car: hitsRemaining ? null : takeOver(car) };
     },
     colliders(x, z, radius = 8) { return cars.filter(c => Math.hypot(c.x - x, c.z - z) < radius + 4).map(carCollider); },
+    setAtmosphere(state) { vehicles.setAtmosphere(state); vehicles.sync(time); },
     setQuality(value) { level = value; profile = VEHICLE_PROFILES[value] ?? VEHICLE_PROFILES.high; pedestrians.setQuality(value); occupants.setQuality(value); scanTime = 0; },
     /** A scene cut: everything respawns around the new position, and may appear in view. */
     reset() { vehicles.clear(); pedestrians.reset(); occupants.reset(); props.invalidate(); first = true; scanTime = 0; vehicles.sync(time); },

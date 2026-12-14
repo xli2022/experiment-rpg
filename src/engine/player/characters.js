@@ -108,12 +108,30 @@ function polishCharacterMaterial(material) {
     if (!material.map && surface !== 'skin') material.map = maps.map;
     material.normalMap ??= maps.normalMap;
     material.roughnessMap ??= maps.roughnessMap;
-    material.normalScale.setScalar(surface === 'skin' ? .18 : .35);
+    material.normalScale.setScalar(surface === 'skin' ? .20 : .38);
+    if (surface === 'skin') material.roughness = Math.min(material.roughness ?? 0.74, 0.58);
+    if (surface === 'leather') material.roughness = Math.min(material.roughness ?? 0.65, 0.46);
+    if (surface === 'skin' || surface === 'cloth') {
+      const prev = material.onBeforeCompile;
+      const prevKey = material.customProgramCacheKey?.() ?? '';
+      if (!prevKey.includes('char-sss')) {
+        material.onBeforeCompile = (shader, renderer) => {
+          prev?.call(material, shader, renderer);
+          shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+            float _cNv = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+            float _cRim = pow(max(1.0 - _cNv, 1e-4), 2.8);
+            ${surface === 'skin'
+              ? 'float _cLit = dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.299, 0.587, 0.114)); reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.95, 0.36, 0.22) * (0.14 * _cLit + 0.22 * _cRim * (0.25 + _cLit));'
+              : 'reflectedLight.indirectDiffuse += (diffuseColor.rgb * 0.72 + vec3(0.035)) * _cRim * 0.20;'}`);
+        };
+        material.customProgramCacheKey = () => `${prevKey}|char-sss-${surface}`;
+      }
+    }
     material.userData.surface = surface;
     material.needsUpdate = true;
   }
   for (const texture of Object.values(material)) if (texture?.isTexture) texture.anisotropy = Math.max(4, texture.anisotropy);
-  material.envMapIntensity = .48;
+  material.envMapIntensity = .58;
 }
 
 // The player and pedestrians share a glTF atlas. Dye only the player's

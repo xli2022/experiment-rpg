@@ -49,26 +49,105 @@ function physicalMaterial(key, options) {
   return physicalCache.get(key);
 }
 
+let carTextures = null;
+function getCarTextures() {
+  if (carTextures) return carTextures;
+  const size = 128;
+  const hash = (x, y, s) => {
+    let h = Math.imul(x + s, 374761393) + Math.imul(y + s, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+  // Fine automotive metallic flake normal map (subtle sparkle beneath clearcoat)
+  const flakeN = new Uint8Array(size * size * 4);
+  const flakeR = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const at = (y * size + x) * 4;
+    const fx = (hash(x, y, 13) - 0.5) * 0.24;
+    const fy = (hash(x, y, 29) - 0.5) * 0.24;
+    const inv = 1 / Math.hypot(fx, fy, 1);
+    flakeN[at] = Math.round((fx * inv * 0.5 + 0.5) * 255);
+    flakeN[at + 1] = Math.round((fy * inv * 0.5 + 0.5) * 255);
+    flakeN[at + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+    flakeN[at + 3] = 255;
+    const r = Math.round(32 + hash(x, y, 47) * 28);
+    flakeR[at] = flakeR[at + 1] = flakeR[at + 2] = r;
+    flakeR[at + 3] = 255;
+  }
+  // Sculpted tyre tread + vulcanized rubber micro-grain normal map
+  const treadH = new Float32Array(size * size);
+  const tyreR = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const rib = Math.sin((x / size) * Math.PI * 16) * 0.35;
+    const chevron = Math.sin(((y / size) * 24 + Math.abs(x / size - 0.5) * 8) * Math.PI * 2) * 0.45;
+    const grain = (hash(x, y, 89) - 0.5) * 0.20;
+    treadH[y * size + x] = rib + chevron + grain;
+    const at = (y * size + x) * 4;
+    const rv = Math.round(212 + grain * 60);
+    tyreR[at] = tyreR[at + 1] = tyreR[at + 2] = Math.max(175, Math.min(248, rv));
+    tyreR[at + 3] = 255;
+  }
+  const tyreN = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size, yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size, xp = (x + 1) % size;
+      const dx = (treadH[y * size + xp] - treadH[y * size + xm]) * 1.1;
+      const dy = (treadH[yp * size + x] - treadH[ym * size + x]) * 1.1;
+      const inv = 1 / Math.hypot(dx, dy, 1);
+      const at = (y * size + x) * 4;
+      tyreN[at] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      tyreN[at + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      tyreN[at + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      tyreN[at + 3] = 255;
+    }
+  }
+  const makeTex = (data, rep, name) => {
+    const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    t.name = name;
+    t.colorSpace = THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rep, rep);
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.needsUpdate = true;
+    return t;
+  };
+  carTextures = {
+    flakeNormal: makeTex(flakeN, 12, 'car-flake-normal'),
+    flakeRoughness: makeTex(flakeR, 12, 'car-flake-roughness'),
+    tyreNormal: makeTex(tyreN, 2, 'car-tyre-normal'),
+    tyreRoughness: makeTex(tyreR, 2, 'car-tyre-roughness'),
+  };
+  return carTextures;
+}
+
 let carTemplate = null;
 export function setCarTemplate(scene) { carTemplate = scene ?? null; }
 export function clearCarTemplate() { carTemplate = null; }
 
 function createCarFromTemplate(color) {
   const root = new THREE.Group(); root.name = 'Archer GT';
+  const tex = getCarTextures();
   const paint = physicalMaterial(`paint-${color}`, {
-    color, roughness: .16, metalness: .56, clearcoat: 1, clearcoatRoughness: .06, envMapIntensity: 1.45,
+    color, roughness: 1.0, roughnessMap: tex.flakeRoughness, normalMap: tex.flakeNormal, normalScale: new THREE.Vector2(0.16, 0.16),
+    metalness: .62, clearcoat: 1, clearcoatRoughness: .045, envMapIntensity: 1.72,
   });
-  const dark = material(0x101c27, 0, 0, .55, .38);
-  const trim = material(0x647888, 0, 0, .24, .88);
+  const dark = material(0x101c27, 0, 0, .52, .40);
+  const trim = material(0x6b8090, 0, 0, .20, .90);
   const glass = physicalMaterial('car-glass-translucent', {
-    color: 0x071522, emissive: 0x081e2c, emissiveIntensity: .14,
-    roughness: .06, metalness: .18, clearcoat: 1, clearcoatRoughness: .04, envMapIntensity: 1.5,
-    transparent: true, opacity: .74, side: THREE.DoubleSide, depthWrite: false,
+    color: 0x061320, emissive: 0x081e2c, emissiveIntensity: .10,
+    roughness: .045, metalness: .22, clearcoat: 1, clearcoatRoughness: .03, envMapIntensity: 1.75,
+    transparent: true, opacity: .76, side: THREE.DoubleSide, depthWrite: false,
   });
-  const headlight = material(0xcefff3, 0x83e3db, 2.3);
-  const tail = material(0xff4a63, 0xff1438, 2.2);
+  const headlight = material(0xe4fff9, 0x9cf0e8, 2.5);
+  const tail = material(0xff4a63, 0xff1438, 2.3);
   const accent = material(0x6de6df, 0x1aaeb9, 1.5);
-  const rubber = material(0x0a1118, 0, 0, .92, 0);
+  const rubber = physicalMaterial('car-rubber-tread', {
+    color: 0x0f151b, roughness: 1.0, roughnessMap: tex.tyreRoughness, normalMap: tex.tyreNormal,
+    normalScale: new THREE.Vector2(0.65, 0.65), metalness: 0.0, envMapIntensity: 0.55,
+  });
   const byName = {
     Paint: paint, DarkTrim: dark, AlloyTrim: trim, Glass: glass,
     Headlight: headlight, Taillight: tail, AccentGlow: accent, Rubber: rubber,

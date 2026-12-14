@@ -2,24 +2,27 @@ import * as THREE from 'three';
 
 import { SHADOW_PROFILES } from '../core/quality.js';
 export { SHADOW_PROFILES };
-const sunDirection = new THREE.Vector3(-45, 85, 25).normalize();
-const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), sunDirection).normalize();
-const up = new THREE.Vector3().crossVectors(sunDirection, right).normalize();
+const defaultSunDirection = new THREE.Vector3(-45, 85, 25).normalize();
+const worldUp = new THREE.Vector3(0, 1, 0);
+const scratchRight = new THREE.Vector3();
+const scratchUp = new THREE.Vector3();
 
 // Quantize in the light's plane, not world XZ, so the map doesn't crawl over
 // stationary paving as the camera follows a moving car.
-export function shadowAnchor(position, profile, target = new THREE.Vector3()) {
+export function shadowAnchor(position, profile, target = new THREE.Vector3(), direction = defaultSunDirection) {
   target.set(position.x, position.y ?? 0, position.z);
+  const right = scratchRight.crossVectors(worldUp, direction).normalize();
+  const up = scratchUp.crossVectors(direction, right).normalize();
   const texel = profile.radius * 2 / profile.size;
   const x = Math.round(target.dot(right) / texel) * texel;
   const y = Math.round(target.dot(up) / texel) * texel;
-  const depth = target.dot(sunDirection);
-  return target.copy(sunDirection).multiplyScalar(depth)
+  const depth = target.dot(direction);
+  return target.copy(direction).multiplyScalar(depth)
     .addScaledVector(right, x).addScaledVector(up, y);
 }
 
 export function createShadows(renderer, scene, light, { dynamicRoots = [] } = {}) {
-  const casters = [], point = new THREE.Vector3();
+  const casters = [], point = new THREE.Vector3(), sunDirection = defaultSunDirection.clone();
   const dynamicMeshes = new WeakSet();
   // A throttled map retains old silhouettes between updates. Moving actors
   // instead use frame-synchronous contact shadows, while receiving city shade.
@@ -39,7 +42,7 @@ export function createShadows(renderer, scene, light, { dynamicRoots = [] } = {}
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   light.castShadow = true;
-  light.shadow.bias = -.00012; light.shadow.normalBias = .06;
+  light.shadow.bias = -.00014; light.shadow.normalBias = .055;
   light.shadow.camera.near = 1; light.shadow.camera.far = 430;
   scene.add(light.target);
   // Streamed instances are handled by WorldStream. Cache the remaining meshes
@@ -49,6 +52,11 @@ export function createShadows(renderer, scene, light, { dynamicRoots = [] } = {}
     object.receiveShadow = true; casters.push(object);
   });
   return {
+    setDirection(dir) {
+      if (!dir) return;
+      sunDirection.copy(dir).normalize();
+      dirty = true;
+    },
     setQuality(quality) {
       profile = SHADOW_PROFILES[quality];
       const camera = light.shadow.camera;
@@ -73,7 +81,7 @@ export function createShadows(renderer, scene, light, { dynamicRoots = [] } = {}
     update(now, player, paused = false, builds = 0) {
       if (!profile) return;
       if (!dirty && (now - lastUpdate < 1 / profile.hz || (paused && builds === lastBuilds))) return;
-      shadowAnchor(player, profile, light.target.position);
+      shadowAnchor(player, profile, light.target.position, sunDirection);
       light.position.copy(light.target.position).addScaledVector(sunDirection, 210);
       light.target.updateMatrixWorld(); light.updateMatrixWorld();
       for (const mesh of casters) {

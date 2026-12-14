@@ -1,29 +1,7 @@
 import { buildingDesign, buildingEntrances, buildingVolumes } from './building-design.js';
 import { FOOTPRINT_VERTICES, polygonFaces } from './building-footprints.js';
-
-// Facade windows as solid things. The facade atlas paints one pane per 2.7 m
-// bay and 3.6 m storey; these are those panes in metres, so interiors can open
-// exactly the windows the street sees and any of them can break. No Three.js.
-
-export const FACADE_BAY = 2.7, FACADE_STOREY = 3.6, FACADE_PIXELS = 60;
-// Each style's pane in its 60 × 60 px bay: [x0, x1) × [y0, y1), y up from the
-// storey's base. building-materials.js paints its atlas from this table.
-export const FACADE_PANES = Object.freeze([
-  [4, 60, 16, 60],
-  [20, 42, 12, 51],
-  [15, 44, 15, 48],
-  [3, 58, 19, 46],
-  [8, 54, 7, 51],
-  [21, 42, 18, 46],
-  [6, 54, 8, 56],
-  [14, 46, 14, 48],
-]);
-
-/** A style's pane within its bay, in metres: [left, right, sill, head]. */
-export function paneMetres(style) {
-  const [x0, x1, y0, y1] = FACADE_PANES[style] ?? FACADE_PANES[1];
-  return [x0 * FACADE_BAY / FACADE_PIXELS, x1 * FACADE_BAY / FACADE_PIXELS, y0 * FACADE_STOREY / FACADE_PIXELS, y1 * FACADE_STOREY / FACADE_PIXELS];
-}
+import { facadeGrid, FACADE_STOREY, MIN_WINDOW_STOREY, paneMetres, WINDOW_HEAD_GAP } from './facade-grid.js';
+export { FACADE_BAY, FACADE_STOREY, FACADE_PIXELS, FACADE_PANES, paneMetres } from './facade-grid.js';
 
 const walls = new Map();
 /**
@@ -39,10 +17,14 @@ export function facadeWalls(p, design = buildingDesign(p), volumes = buildingVol
     if (v.mat !== 'facade') return;
     const shape = v.shape === 'circle' || v.shape === 'hexagon' ? v.shape : 'box', unit = FOOTPRINT_VERTICES[shape === 'box' ? 'rectangle' : shape];
     const corners = unit.map(q => ({ x: v.x + q.x * v.w, z: v.z + q.z * v.d })), faces = polygonFaces(corners), unitFaces = polygonFaces(unit);
+    const [across, depth, pattern] = facadeGrid(v, design);
+    const perimeter = unitFaces.reduce((sum, f) => sum + f.width, 0) * v.w;
     let travelled = 0;
     corners.forEach((a, i) => {
       const b = corners[(i + 1) % corners.length], face = faces[i], box = shape === 'box', start = box ? b : a, end = box ? a : b;
-      const wall = { volume: index, face: i, ring: shape === 'circle', start, dir: { x: (end.x - start.x) / face.width, z: (end.z - start.z) / face.width },
+      const span = shape === 'circle' ? perimeter : box ? face.width : unitFaces[i].width * v.w;
+      const columns = box && Math.abs(face.nx) > .5 ? depth : across;
+      const wall = { bay: span / columns, columns, pattern, volume: index, face: i, ring: shape === 'circle', start, dir: { x: (end.x - start.x) / face.width, z: (end.z - start.z) / face.width },
         normal: { x: face.nx, z: face.nz }, length: face.width, scale: box ? 1 : unitFaces[i].width * v.w / face.width,
         offset: shape === 'circle' ? travelled * v.w : 0, bottom: (p.y ?? 0) + v.y - v.h / 2, height: v.h, style: design.surface, doors: [] };
       // Street doors replace the panes around them on the ground storey.
@@ -68,11 +50,14 @@ export const paneKey = (wall, col, row) => `${wall.volume}:${wall.ring ? 'ring' 
  * wall from its start and heights above the volume's base.
  */
 export function wallPanes(wall, row = 0) {
-  const [x0, x1, y0, y1] = paneMetres(wall.style), from = wall.offset, to = wall.offset + wall.length * wall.scale, panes = [];
-  const v0 = row * FACADE_STOREY + y0, v1 = Math.min(wall.height, row * FACADE_STOREY + y1);
-  if (v1 - v0 < .2) return panes;
-  for (let col = Math.floor(from / FACADE_BAY); col * FACADE_BAY + x0 < to; col++) {
-    const u0 = Math.max(from, col * FACADE_BAY + x0), u1 = Math.min(to, col * FACADE_BAY + x1);
+  const { bay, offset: from, pattern, style } = wall, to = from + wall.length * wall.scale, panes = [];
+  const [, , y0, y1] = paneMetres(style);
+  const bottom = row * FACADE_STOREY, storey = Math.min(FACADE_STOREY, wall.height - bottom);
+  if (storey < MIN_WINDOW_STOREY) return panes;
+  const v0 = bottom + y0, v1 = bottom + Math.min(y1, storey - WINDOW_HEAD_GAP);
+  for (let col = Math.floor(from / bay); col < wall.columns && col * bay < to; col++) {
+    const [x0, x1] = paneMetres(style, bay, pattern, col);
+    const u0 = Math.max(from, col * bay + x0), u1 = Math.min(to, col * bay + x1);
     if (u1 - u0 < .05) continue;
     const s0 = (u0 - wall.offset) / wall.scale, s1 = (u1 - wall.offset) / wall.scale;
     if (row === 0 && wall.doors.some(([d0, d1, h]) => v0 < h && s0 < d1 && s1 > d0)) continue;
